@@ -1,0 +1,148 @@
+"""UI smoke tests run against the built-in simulator (offscreen Qt)."""
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+
+from PySide6.QtCore import QCoreApplication, QSettings  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from i369.core.calibration import CalPoint, Calibration  # noqa: E402
+from i369.core.csvlog import read_log  # noqa: E402
+from i369.core.project import ChartConfig, Project  # noqa: E402
+from i369.core.sensors import Sensor  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    QCoreApplication.setOrganizationName("SreeKaTest")
+    QCoreApplication.setApplicationName("i369 Datalogger Test")
+    a = QApplication.instance() or QApplication([])
+    QSettings().clear()
+    yield a
+
+
+def pump(app, seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def win(app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Discard)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: QMessageBox.Ok)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: QMessageBox.Ok)
+    from i369.ui.main_window import MainWindow
+    w = MainWindow(library_path=str(tmp_path / "lib.i369lib"), restore_last=False)
+    w.show()
+    yield w
+    w.disconnect_device()
+    w._saved_json = w._project_json()
+    w.close()
+
+
+def test_simulator_end_to_end(app, win, tmp_path):
+    # sensor with a calibration: raw (mV/V-like) -> kN
+    s = win.library.add(Sensor(name="LC-10kN", sensor_type="Load cell", serial="X1", capacity=10, capacity_unit="kN"))
+    s.add_calibration(Calibration(method="poly", order=1, unit="kN",
+                                  points=[CalPoint(0, 0.0), CalPoint(10, 2.0)]).fit())
+    win.library.save()
+    win.project.channels[0].sensor_id = s.id
+    win.project.channels[0].unit = "N"
+    win.conn.sim.setChecked(True)
+    win.conn.variant.setCurrentIndex(win.conn.variant.findData(6))
+    win.logp.set_rate(50)
+    win.logp.folder.setText(str(tmp_path))
+    win.channels_changed(rebuild_table=True)
+    win.connect_device()
+    assert win.acq is not None
+    pump(app, 0.6)
+    assert win.store.size > 10
+    raw = win.last_raw[1]
+    assert win.last_val[1] == pytest.approx(raw * 5 * 1000, rel=1e-6)  # kN -> N
+    assert set(win.board.tiles) == {1, 2, 3, 4, 5, 6}
+    # tare
+    win.tare(1)
+    pump(app, 0.2)
+    assert abs(win.last_val[1]) < abs(raw * 5000) * 0.2
+    # log for a while
+    win.start_logging()
+    pump(app, 0.6)
+    path = win.logger.path
+    win.stop_logging()
+    log = read_log(path)
+    assert len(log["elapsed"]) >= 15
+    assert log["names"][0].endswith("[N]")
+    # device zero through the command queue
+    win.device_zero(None)
+    assert 10 in win.fake.commands
+    # charts: add and draw
+    win.project.charts = [ChartConfig(title="F", y_channels=[1, 2]), ChartConfig(title="XY", x_source=2, y_channels=[1])]
+    win.chart_widgets_clear(); win._rebuild_charts()
+    win.tabs.setCurrentIndex(1)
+    pump(app, 0.3)
+    assert len(win.chart_widgets) == 2
+    assert len(win.chart_widgets[0].curves[1].getData()[0]) > 0
+    # review mode
+    win.disconnect_device()
+    win.review = None
+    from PySide6.QtWidgets import QFileDialog
+    import unittest.mock as um
+    with um.patch.object(QFileDialog, "getOpenFileName", return_value=(path, "")):
+        win.open_review()
+    assert win.review is not None and win.store.size == len(log["elapsed"])
+
+
+def test_project_save_and_recall(app, win, tmp_path):
+    win.project.channels[2].name = "Torque"
+    win.project.channels[2].style.value_size = 50
+    win.ind_cols.setValue(2)
+    win.logp.set_rate(25)
+    win.conn.sim.setChecked(True)
+    win.project_path = str(tmp_path / "p.i369proj")
+    assert win.save_project()
+    p = Project.load(win.project_path)
+    assert p.channels[2].name == "Torque" and p.channels[2].style.value_size == 50
+    assert p.indicator_columns == 2 and p.logging.rate_hz == 25 and p.connection.simulator
+    win.new_project()
+    assert win.project.channels[2].name == "Channel 3"
+    win.open_project(str(tmp_path / "p.i369proj"))
+    assert win.project.channels[2].name == "Torque"
+    assert win.logp.rate.value() == 25
+
+
+def test_rate_is_capped(app, win):
+    win.conn.baud.setCurrentIndex(win.conn.baud.findData(19200))
+    win.conn.mode.setCurrentIndex(0)
+    win.logp.rate.setValue(300)
+    assert win.logp.rate.value() == 25
+    win.logp.by_interval.setChecked(True)
+    win.logp.iunit.setCurrentText("ms")
+    win.logp.interval.setValue(5)
+    assert win.logp.rate.value() == 25
+    win.conn.baud.setCurrentIndex(win.conn.baud.findData(115200))
+    win.conn.mode.setCurrentIndex(1)
+    win.logp.interval.setValue(4)
+    assert win.logp.rate.value() == pytest.approx(250)
+
+
+def test_wizard_and_report(app, win, tmp_path):
+    from i369.ui.calibration_wizard import CalibrationWizard
+    from i369.ui.report import save_report_pdf
+    s = Sensor(name="Torque 50", sensor_type="Torque sensor")
+    w = CalibrationWizard(s, win.project.units, channels=[1, 2, 3], channel_names=win.channel_names(), raw_source=None)
+    for i, (a, r) in enumerate([(0, 0.0), (10, 0.4), (20, 0.81), (30, 1.2), (40, 1.62), (50, 2.0)]):
+        w._set_row(i, True, a, r)
+    w.method.setCurrentIndex(1); w.order.setValue(2); w.unit.setCurrentText("N·m")
+    cal = w.do_fit()
+    assert cal is not None and cal.unit == "N·m" and len(cal.points) == 6
+    assert cal.r_squared() > 0.999
+    out = str(tmp_path / "r.pdf")
+    save_report_pdf(s, cal, out)
+    assert os.path.getsize(out) > 1000

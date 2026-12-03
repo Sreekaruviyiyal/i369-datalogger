@@ -1,0 +1,418 @@
+"""Connection, logging and channel set-up panels."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal, QTime, QTimer
+from PySide6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QRadioButton, QSpinBox,
+    QTableWidget, QTableWidgetItem, QTimeEdit, QVBoxLayout, QWidget,
+)
+
+from ..core import rates
+from ..core import registers as R
+from ..core.device import list_ports
+from ..core.project import ConnectionSettings, LoggingSettings, Project
+from ..core.sensors import SensorLibrary
+from .common import ColorButton
+
+
+class ConnectionPanel(QWidget):
+    connectRequested = Signal()
+    disconnectRequested = Signal()
+    detectRequested = Signal()
+    changed = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        f = QFormLayout(self)
+        self.port = QComboBox(); self.port.setEditable(True)
+        refresh = QPushButton("↻"); refresh.setFixedWidth(30); refresh.setToolTip("Refresh port list")
+        refresh.clicked.connect(self.refresh_ports)
+        pr = QHBoxLayout(); pr.addWidget(self.port, 1); pr.addWidget(refresh)
+        self.baud = QComboBox()
+        for b in R.BAUD_RATES:
+            self.baud.addItem(str(b), b)
+        self.fmt = QComboBox(); self.fmt.addItem("8N1", 1); self.fmt.addItem("8N2", 2)
+        self.address = QSpinBox(); self.address.setRange(1, 128)
+        self.mode = QComboBox()
+        self.mode.addItem("Standard (Modbus polling)", rates.MODE_POLLING)
+        self.mode.addItem("High-speed (streaming)", rates.MODE_STREAM)
+        self.mode.setToolTip("High-speed mode switches the logger to active upload for rates above 100 samples/s.")
+        self.sim = QCheckBox("Use built-in simulator (no hardware)")
+        self.variant = QComboBox()
+        for v in R.VARIANTS:
+            self.variant.addItem(f"{v} channels", v)
+        self.detect = QPushButton("Detect"); self.detect.clicked.connect(self.detectRequested)
+        vr = QHBoxLayout(); vr.addWidget(self.variant, 1); vr.addWidget(self.detect)
+        self.connect_btn = QPushButton("Connect")
+        self.connect_btn.setCheckable(True)
+        self.connect_btn.clicked.connect(self._toggle)
+        self.status = QLabel("Disconnected")
+        self.status.setWordWrap(True)
+        f.addRow("Port", pr); f.addRow("Baud rate", self.baud); f.addRow("Format", self.fmt)
+        f.addRow("Address", self.address); f.addRow("Mode", self.mode); f.addRow("", self.sim)
+        f.addRow("Logger", vr); f.addRow(self.connect_btn); f.addRow(self.status)
+        for w in (self.baud, self.fmt, self.mode, self.variant):
+            w.currentIndexChanged.connect(self.changed)
+        self.sim.toggled.connect(self._sim_toggled)
+        self.refresh_ports()
+
+    def _sim_toggled(self, on):
+        self.port.setEnabled(not on)
+        self.changed.emit()
+
+    def _toggle(self, checked):
+        (self.connectRequested if checked else self.disconnectRequested).emit()
+
+    def set_connected(self, on: bool):
+        self.connect_btn.setChecked(on)
+        self.connect_btn.setText("Disconnect" if on else "Connect")
+        for w in (self.port, self.baud, self.fmt, self.address, self.mode, self.sim, self.variant, self.detect):
+            w.setEnabled(not on)
+        if not on:
+            self.port.setEnabled(not self.sim.isChecked())
+
+    def refresh_ports(self):
+        cur = self.port.currentData() or self.port.currentText()
+        self.port.clear()
+        for dev, desc in list_ports():
+            self.port.addItem(f"{dev}  ({desc})", dev)
+        if cur:
+            i = self.port.findData(cur)
+            if i >= 0:
+                self.port.setCurrentIndex(i)
+            else:
+                self.port.setEditText(cur)
+
+    def port_name(self) -> str:
+        data = self.port.currentData()
+        text = self.port.currentText().split("  (")[0].strip()
+        return data if data and self.port.currentText().startswith(str(data)) else text
+
+    def load(self, c: ConnectionSettings, variant: int):
+        if c.port:
+            i = self.port.findData(c.port)
+            (self.port.setCurrentIndex(i) if i >= 0 else self.port.setEditText(c.port))
+        self.baud.setCurrentIndex(max(0, self.baud.findData(c.baud)))
+        self.fmt.setCurrentIndex(max(0, self.fmt.findData(c.stop_bits)))
+        self.address.setValue(c.address)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(c.mode)))
+        self.sim.setChecked(c.simulator)
+        self.variant.setCurrentIndex(max(0, self.variant.findData(variant)))
+
+    def store(self, c: ConnectionSettings) -> int:
+        c.port = self.port_name(); c.baud = self.baud.currentData(); c.stop_bits = self.fmt.currentData()
+        c.address = self.address.value(); c.mode = self.mode.currentData(); c.simulator = self.sim.isChecked()
+        return self.variant.currentData()
+
+
+class LoggingPanel(QWidget):
+    startRequested = Signal()
+    stopRequested = Signal()
+    rateChanged = Signal(float)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        rate_box = QGroupBox("Sampling")
+        rf = QFormLayout(rate_box)
+        self.by_rate = QRadioButton("Sampling rate"); self.by_interval = QRadioButton("Time interval")
+        self.by_rate.setChecked(True)
+        rr = QHBoxLayout(); rr.addWidget(self.by_rate); rr.addWidget(self.by_interval)
+        self.rate = QDoubleSpinBox(); self.rate.setRange(rates.MIN_RATE, 320); self.rate.setDecimals(4)
+        self.rate.setSuffix(" samples/s")
+        self.interval = QDoubleSpinBox(); self.interval.setRange(0.001, 1e7); self.interval.setDecimals(3)
+        self.iunit = QComboBox(); self.iunit.addItems(list(rates.INTERVAL_UNITS))
+        ir = QHBoxLayout(); ir.addWidget(self.interval, 1); ir.addWidget(self.iunit)
+        self.max_lbl = QLabel()
+        self.max_lbl.setWordWrap(True)
+        self.max_lbl.setStyleSheet("color:#555")
+        rf.addRow(rr); rf.addRow("Rate", self.rate); rf.addRow("Interval", ir); rf.addRow(self.max_lbl)
+        lay.addWidget(rate_box)
+
+        file_box = QGroupBox("Log file (CSV)")
+        ff = QFormLayout(file_box)
+        self.folder = QLineEdit()
+        browse = QPushButton("…"); browse.setFixedWidth(30); browse.clicked.connect(self._browse)
+        fr = QHBoxLayout(); fr.addWidget(self.folder, 1); fr.addWidget(browse)
+        self.prefix = QLineEdit()
+        self.include_raw = QCheckBox("Include raw values")
+        self.delim = QComboBox(); self.delim.addItem("Comma ,", ","); self.delim.addItem("Semicolon ;", ";")
+        self.decimal = QComboBox(); self.decimal.addItem("Point .", "."); self.decimal.addItem("Comma ,", ",")
+        self.datefmt = QComboBox()
+        for label, fmt in (("2026-12-03 10:30:00.123456", "%Y-%m-%d %H:%M:%S.%f"),
+                           ("03/12/2026 10:30:00", "%d/%m/%Y %H:%M:%S"),
+                           ("12/03/2026 10:30:00", "%m/%d/%Y %H:%M:%S")):
+            self.datefmt.addItem(label, fmt)
+        ff.addRow("Folder", fr); ff.addRow("File name prefix", self.prefix); ff.addRow("", self.include_raw)
+        ff.addRow("Delimiter", self.delim); ff.addRow("Decimal", self.decimal); ff.addRow("Date format", self.datefmt)
+        lay.addWidget(file_box)
+
+        trig = QGroupBox("Triggers")
+        tf = QFormLayout(trig)
+        self.start_mode = QComboBox()
+        for label, key in (("Manual", "manual"), ("When channel rises above", "value"), ("At clock time", "time")):
+            self.start_mode.addItem(label, key)
+        self.start_ch = QSpinBox(); self.start_ch.setRange(1, 9); self.start_ch.setPrefix("Ch")
+        self.start_val = QDoubleSpinBox(); self.start_val.setRange(-1e9, 1e9); self.start_val.setDecimals(4)
+        self.start_time = QTimeEdit(); self.start_time.setDisplayFormat("HH:mm:ss")
+        sr = QHBoxLayout(); sr.addWidget(self.start_ch); sr.addWidget(self.start_val, 1); sr.addWidget(self.start_time)
+        self.stop_mode = QComboBox()
+        for label, key in (("Manual", "manual"), ("After duration", "duration"), ("When channel falls below", "value")):
+            self.stop_mode.addItem(label, key)
+        self.stop_dur = QDoubleSpinBox(); self.stop_dur.setRange(0.1, 1e7); self.stop_dur.setSuffix(" s")
+        self.stop_ch = QSpinBox(); self.stop_ch.setRange(1, 9); self.stop_ch.setPrefix("Ch")
+        self.stop_val = QDoubleSpinBox(); self.stop_val.setRange(-1e9, 1e9); self.stop_val.setDecimals(4)
+        st = QHBoxLayout(); st.addWidget(self.stop_dur); st.addWidget(self.stop_ch); st.addWidget(self.stop_val, 1)
+        tf.addRow("Start", self.start_mode); tf.addRow("", sr); tf.addRow("Stop", self.stop_mode); tf.addRow("", st)
+        lay.addWidget(trig)
+        self.start_mode.currentIndexChanged.connect(self._trigger_ui)
+        self.stop_mode.currentIndexChanged.connect(self._trigger_ui)
+
+        self.run_btn = QPushButton("● Start logging")
+        self.run_btn.setCheckable(True)
+        self.run_btn.setStyleSheet("QPushButton{font-weight:600; padding:8px}")
+        self.run_btn.clicked.connect(lambda on: (self.startRequested if on else self.stopRequested).emit())
+        self.state = QLabel("Not logging")
+        self.state.setWordWrap(True)
+        lay.addWidget(self.run_btn); lay.addWidget(self.state); lay.addStretch(1)
+
+        self._max = 100.0
+        self._sync = False
+        self.by_rate.toggled.connect(self._mode_ui)
+        self.rate.valueChanged.connect(self._rate_edited)
+        self.interval.valueChanged.connect(self._interval_edited)
+        self.iunit.currentIndexChanged.connect(self._unit_changed)
+        self._mode_ui()
+        self._trigger_ui()
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Log folder", self.folder.text())
+        if d:
+            self.folder.setText(d)
+
+    def _trigger_ui(self):
+        sm, tm = self.start_mode.currentData(), self.stop_mode.currentData()
+        self.start_ch.setVisible(sm == "value"); self.start_val.setVisible(sm == "value")
+        self.start_time.setVisible(sm == "time")
+        self.stop_dur.setVisible(tm == "duration")
+        self.stop_ch.setVisible(tm == "value"); self.stop_val.setVisible(tm == "value")
+
+    def _mode_ui(self):
+        r = self.by_rate.isChecked()
+        self.rate.setEnabled(r); self.interval.setEnabled(not r); self.iunit.setEnabled(not r)
+
+    def set_limit(self, max_rate: float, baud: int, mode: str):
+        self._max = max_rate
+        mode_txt = "high-speed" if mode == rates.MODE_STREAM else "standard"
+        self.max_lbl.setText(f"Maximum for {baud} baud, {mode_txt} mode: {max_rate:g} samples/s "
+                             f"(interval {1000.0 / max_rate:.2f} ms).")
+        if self.rate.value() > max_rate:
+            self.set_rate(max_rate, clamped=True)
+
+    def _rate_edited(self, v):
+        if self._sync:
+            return
+        self._apply(v)
+
+    def _interval_edited(self, v):
+        if self._sync:
+            return
+        self._apply(rates.interval_to_rate(v, self.iunit.currentText()))
+
+    def _unit_changed(self):
+        self.set_rate(self.rate.value())
+
+    def _apply(self, rate_hz):
+        clamped = rate_hz > self._max
+        self.set_rate(min(rate_hz, self._max), clamped=clamped)
+        self.rateChanged.emit(self.rate.value())
+
+    def set_rate(self, rate_hz: float, clamped: bool = False):
+        self._sync = True
+        self.rate.setValue(rate_hz)
+        self.interval.setValue(rates.rate_to_interval(rate_hz, self.iunit.currentText()))
+        self._sync = False
+        if clamped:
+            self.max_lbl.setText(self.max_lbl.text().split("  Capped")[0] + "  Capped to the maximum.")
+
+    def load(self, s: LoggingSettings):
+        self.by_rate.setChecked(s.entry_mode == "rate"); self.by_interval.setChecked(s.entry_mode != "rate")
+        self.iunit.setCurrentText(s.interval_unit)
+        self.set_rate(s.rate_hz)
+        self.folder.setText(s.folder); self.prefix.setText(s.file_prefix); self.include_raw.setChecked(s.include_raw)
+        self.delim.setCurrentIndex(max(0, self.delim.findData(s.delimiter)))
+        self.decimal.setCurrentIndex(max(0, self.decimal.findData(s.decimal)))
+        self.datefmt.setCurrentIndex(max(0, self.datefmt.findData(s.date_format)))
+        self.start_mode.setCurrentIndex(max(0, self.start_mode.findData(s.start_trigger)))
+        self.start_ch.setValue(s.start_channel); self.start_val.setValue(s.start_value)
+        self.start_time.setTime(QTime.fromString(s.start_time, "HH:mm:ss"))
+        self.stop_mode.setCurrentIndex(max(0, self.stop_mode.findData(s.stop_trigger)))
+        self.stop_dur.setValue(s.stop_duration_s); self.stop_ch.setValue(s.stop_channel); self.stop_val.setValue(s.stop_value)
+
+    def store(self, s: LoggingSettings):
+        s.entry_mode = "rate" if self.by_rate.isChecked() else "interval"
+        s.rate_hz = self.rate.value(); s.interval_unit = self.iunit.currentText()
+        s.folder = self.folder.text(); s.file_prefix = self.prefix.text() or "i369_log"
+        s.include_raw = self.include_raw.isChecked(); s.delimiter = self.delim.currentData()
+        s.decimal = self.decimal.currentData(); s.date_format = self.datefmt.currentData()
+        s.start_trigger = self.start_mode.currentData(); s.start_channel = self.start_ch.value()
+        s.start_value = self.start_val.value(); s.start_time = self.start_time.time().toString("HH:mm:ss")
+        s.stop_trigger = self.stop_mode.currentData(); s.stop_duration_s = self.stop_dur.value()
+        s.stop_channel = self.stop_ch.value(); s.stop_value = self.stop_val.value()
+
+    def set_running(self, on: bool):
+        self.run_btn.setChecked(on)
+        self.run_btn.setText("■ Stop logging" if on else "● Start logging")
+
+
+class ChannelTable(QWidget):
+    changed = Signal()
+    tareRequested = Signal(int)
+    clearTareRequested = Signal(int)
+    calibrateRequested = Signal(int)
+    deviceZeroRequested = Signal(int)
+
+    COLS = ["On", "Name", "Sensor", "Unit", "Decimals", "Colour", "Raw", "Value", "", "", "", ""]
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QVBoxLayout(self)
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        h = self.table.horizontalHeader()
+        h.setSectionResizeMode(QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(1, QHeaderView.Stretch)
+        h.setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.verticalHeader().setVisible(False)
+        lay.addWidget(self.table)
+        self.hint = QLabel("Assign a sensor from the sensor library to show engineering units. "
+                           "Channels without a sensor show the logger's raw reading.")
+        self.hint.setStyleSheet("color:#555")
+        lay.addWidget(self.hint)
+        self.project: Project | None = None
+        self._building = False
+
+    def rebuild(self, project: Project, library: SensorLibrary):
+        self._building = True
+        self.project = project
+        t = self.table
+        t.clearContents()
+        t.setRowCount(0)
+        t.setRowCount(project.variant)
+        sensors = library.all()
+        for r in range(project.variant):
+            ch = r + 1
+            c = project.channels[r]
+            on = QCheckBox(); on.setChecked(c.enabled)
+            on.toggled.connect(lambda v, i=r: self._set(i, "enabled", v))
+            t.setCellWidget(r, 0, on)
+            name = QLineEdit(c.name)
+            name.editingFinished.connect(lambda i=r, w=name: self._set(i, "name", w.text()))
+            t.setCellWidget(r, 1, name)
+            sensor = QComboBox(); sensor.addItem("— none (raw) —", "")
+            for s in sensors:
+                cal = s.active
+                sensor.addItem(f"{s.label()}" + ("" if cal else "  [not calibrated]"), s.id)
+            sensor.setCurrentIndex(max(0, sensor.findData(c.sensor_id)))
+            sensor.currentIndexChanged.connect(lambda _i, i=r, w=sensor: self._sensor(i, w.currentData(), library))
+            t.setCellWidget(r, 2, sensor)
+            unit = QComboBox()
+            s = library.get(c.sensor_id)
+            if s:
+                unit.addItems(project.units.names_for(s.sensor_type))
+                unit.setCurrentText(c.unit or (s.active.unit if s.active else ""))
+            else:
+                unit.addItem("raw"); unit.setEnabled(False)
+            unit.currentTextChanged.connect(lambda v, i=r: self._unit(i, v))
+            t.setCellWidget(r, 3, unit)
+            dec = QSpinBox(); dec.setRange(0, 8); dec.setValue(c.decimals)
+            dec.valueChanged.connect(lambda v, i=r: self._set(i, "decimals", v))
+            t.setCellWidget(r, 4, dec)
+            col = ColorButton(c.color)
+            col.colorChanged.connect(lambda v, i=r: self._set(i, "color", v))
+            t.setCellWidget(r, 5, col)
+            for k in (6, 7):
+                it = QTableWidgetItem("—"); it.setFlags(Qt.ItemIsEnabled)
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                t.setItem(r, k, it)
+            for k, (text, sig, tip) in enumerate((
+                    ("Tare", self.tareRequested, "Software zero: subtract the current value"),
+                    ("Clear tare", self.clearTareRequested, "Remove the software tare"),
+                    ("Zero logger", self.deviceZeroRequested, "Zero this channel inside the logger"),
+                    ("Calibrate…", self.calibrateRequested, "Calibrate the sensor on this channel"))):
+                b = QPushButton(text); b.setToolTip(tip)
+                b.clicked.connect(lambda _=False, s=sig, chn=ch: s.emit(chn))
+                t.setCellWidget(r, 8 + k, b)
+        self._building = False
+
+    def _set(self, i, attr, v):
+        if self._building:
+            return
+        setattr(self.project.channels[i], attr, v)
+        self.changed.emit()
+
+    def _sensor(self, i, sensor_id, library):
+        if self._building:
+            return
+        c = self.project.channels[i]
+        c.sensor_id = sensor_id
+        s = library.get(sensor_id)
+        c.unit = (s.active.unit if s and s.active else (s.capacity_unit if s else "raw")) or "raw"
+        c.tare = 0.0
+        if s and (not c.name.strip() or c.name.startswith("Channel ")):
+            c.name = s.name
+        # rebuild after this signal returns: the combo box that sent it is replaced
+        QTimer.singleShot(0, lambda: (self.rebuild(self.project, library), self.changed.emit()))
+
+    def _unit(self, i, unit):
+        if self._building:
+            return
+        self.project.channels[i].unit = unit
+        self.project.channels[i].tare = 0.0
+        self.changed.emit()
+
+    def show_values(self, raws: dict[int, float], values: dict[int, float], decimals: dict[int, int]):
+        for r in range(self.table.rowCount()):
+            ch = r + 1
+            if ch in raws:
+                self.table.item(r, 6).setText(f"{raws[ch]:.6g}")
+                self.table.item(r, 7).setText(f"{values[ch]:.{decimals.get(ch, 3)}f}")
+
+
+class DeviceParamsDialog(QDialog):
+    """Read and write the logger's filter and zero settings."""
+
+    def __init__(self, read_fn, write_fn, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Logger parameters")
+        self.read_fn, self.write_fn = read_fn, write_fn
+        f = QFormLayout(self)
+        self.spins = {}
+        for label, (addr, lo, hi) in R.EDITABLE_PARAMS.items():
+            s = QDoubleSpinBox(); s.setRange(lo, hi); s.setDecimals(0)
+            self.spins[addr] = s
+            f.addRow(label, s)
+        row = QHBoxLayout()
+        rb = QPushButton("Read from logger"); rb.clicked.connect(self.read_all)
+        wb = QPushButton("Write to logger"); wb.clicked.connect(self.write_all)
+        row.addWidget(rb); row.addWidget(wb)
+        f.addRow(row)
+        bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+        self.read_all()
+
+    def read_all(self):
+        try:
+            for addr, s in self.spins.items():
+                s.setValue(self.read_fn(addr))
+        except Exception as e:
+            QMessageBox.warning(self, "Logger parameters", f"Could not read parameters: {e}")
+
+    def write_all(self):
+        try:
+            for addr, s in self.spins.items():
+                self.write_fn(addr, s.value())
+            QMessageBox.information(self, "Logger parameters", "Parameters written.")
+        except Exception as e:
+            QMessageBox.warning(self, "Logger parameters", f"Could not write parameters: {e}")

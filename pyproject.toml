@@ -1,0 +1,18 @@
+[project]
+name = "i369-datalogger"
+dynamic = ["version"]
+description = "SreeKa i369 multi-channel bridge datalogger software"
+requires-python = ">=3.11"
+dependencies = ["PySide6>=6.6,<7", "pyqtgraph>=0.13.7", "numpy>=1.26", "pyserial>=3.5", "colorama>=0.4"]
+
+[project.gui-scripts]
+i369-datalogger = "i369.app:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "i369.__version__"}
+
+[tool.setuptools.package-data]
+i369 = ["assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

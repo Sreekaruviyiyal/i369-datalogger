@@ -1,0 +1,246 @@
+"""i369 device drivers: Modbus-RTU polling and high-speed active upload.
+
+Raw values are the logger's own measurement values (float registers). The
+software calibration maps these raw values to engineering units.
+"""
+from __future__ import annotations
+
+import struct
+import time
+from typing import Protocol
+
+from . import modbus as mb
+from . import registers as R
+
+
+class SerialLike(Protocol):
+    timeout: float | None
+
+    def write(self, data: bytes) -> int: ...
+    def read(self, size: int = 1) -> bytes: ...
+    def reset_input_buffer(self) -> None: ...
+    def close(self) -> None: ...
+    @property
+    def in_waiting(self) -> int: ...
+
+
+class DeviceError(Exception):
+    pass
+
+
+def list_ports() -> list[tuple[str, str]]:
+    """(device, description) for each serial port, USB-RS485 adapters first."""
+    try:
+        from serial.tools import list_ports as lp
+    except ImportError:  # pragma: no cover
+        return []
+    ports = [(p.device, p.description or p.device) for p in lp.comports()]
+    ports.sort(key=lambda p: (0 if any(k in p[1].upper() for k in ("485", "FTDI", "CH340", "CP210", "USB")) else 1, p[0]))
+    return ports
+
+
+def open_serial(port: str, baud: int, stop_bits: int = 1, timeout: float = 0.2):
+    import serial
+
+    ser = serial.Serial(port=port, baudrate=baud, bytesize=8, parity="N",
+                        stopbits=serial.STOPBITS_TWO if stop_bits == 2 else serial.STOPBITS_ONE,
+                        timeout=timeout, write_timeout=1.0)
+    try:  # Linux only; Windows latency is set in the adapter driver
+        ser.set_low_latency_mode(True)
+    except Exception:
+        pass
+    return ser
+
+
+class ModbusDevice:
+    """Talks Modbus-RTU to the logger over a serial port (USB-RS485)."""
+
+    def __init__(self, ser: SerialLike, address: int = 1, channels: int = 9):
+        self.ser = ser
+        self.address = address
+        self.channels = channels
+        self.errors = 0
+
+    # -- low level ------------------------------------------------------
+    def _transact(self, req: bytes, resp_len: int) -> bytes:
+        self.ser.reset_input_buffer()
+        self.ser.write(req)
+        data = self._read_exact(5)
+        if len(data) == 5 and data[1] & 0x80:
+            raise mb.ModbusError(f"device exception {data[2]}")
+        data += self._read_exact(resp_len - len(data))
+        if len(data) != resp_len:
+            self.errors += 1
+            raise DeviceError("no reply from logger (check port, baud rate and address)")
+        return data
+
+    def _read_exact(self, n: int) -> bytes:
+        buf = b""
+        deadline = time.monotonic() + max(0.05, (self.ser.timeout or 0.2))
+        while len(buf) < n and time.monotonic() < deadline:
+            chunk = self.ser.read(n - len(buf))
+            if chunk:
+                buf += chunk
+        return buf
+
+    def read_registers(self, start: int, count: int) -> bytes:
+        frame = self._transact(mb.read_request(self.address, start, count), mb.read_response_length(count))
+        try:
+            return mb.parse_read_response(frame, self.address, count)
+        except mb.ModbusError:
+            self.errors += 1
+            raise
+
+    def write_registers(self, start: int, payload: bytes) -> None:
+        frame = self._transact(mb.write_request(self.address, start, payload), mb.WRITE_RESPONSE_LENGTH)
+        mb.parse_write_response(frame, self.address, start, len(payload) // 2)
+
+    # -- values ---------------------------------------------------------
+    def read_raw(self) -> list[float]:
+        payload = self.read_registers(R.MEASURE_FLOAT_BASE, 2 * self.channels)
+        return mb.decode_floats(payload)
+
+    def read_param(self, float_address: int) -> float:
+        return mb.decode_floats(self.read_registers(float_address, 2))[0]
+
+    def write_param(self, float_address: int, value: float) -> None:
+        self.write_registers(float_address, mb.encode_float(value))
+
+    def command(self, code: int) -> None:
+        self.write_registers(R.COMMAND, mb.encode_long(code))
+
+    def zero(self, channel: int | None = None) -> None:
+        self.command(R.CMD_ZERO_ALL if channel is None else R.CMD_ZERO_BASE + channel)
+
+    def factory_reset(self) -> None:
+        self.command(R.CMD_FACTORY_RESET)
+
+    def ping(self) -> bool:
+        try:
+            self.read_param(R.DECIMALS)
+            return True
+        except (DeviceError, mb.ModbusError):
+            return False
+
+    def detect_channels(self, reads: int = 5) -> int:
+        """Guess the variant: modules whose 3 channels read exactly 0 every time are absent."""
+        old = self.channels
+        self.channels = R.MAX_CHANNELS
+        try:
+            seen = [False] * R.MAX_CHANNELS
+            for _ in range(reads):
+                for i, v in enumerate(self.read_raw()):
+                    if v != 0.0:
+                        seen[i] = True
+                time.sleep(0.02)
+        finally:
+            self.channels = old
+        modules = 0
+        for m in range(3):
+            if any(seen[3 * m: 3 * m + 3]):
+                modules = m + 1
+        return max(1, modules) * R.CHANNELS_PER_MODULE
+
+    # -- acquisition API -------------------------------------------------
+    def read_samples(self) -> list[tuple[float, list[float]]]:
+        return [(time.monotonic(), self.read_raw())]
+
+    def close(self) -> None:
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+
+
+class ActiveUploadParser:
+    """Parses 32-bit active-upload frames: 9 x int32 big-endian + 1 byte additive checksum."""
+
+    FRAME = 37
+
+    def __init__(self, decimals: int = 0):
+        self.scale = 10.0 ** -decimals
+        self.buf = bytearray()
+        self.bad = 0
+
+    @staticmethod
+    def frame_ok(fr: bytes) -> bool:
+        return (sum(fr[:36]) & 0xFF) == fr[36]
+
+    def feed(self, data: bytes) -> list[list[float]]:
+        self.buf += data
+        out = []
+        F = self.FRAME
+        while len(self.buf) >= F:
+            fr = bytes(self.buf[:F])
+            if self.frame_ok(fr):
+                vals = struct.unpack(">9i", fr[:36])
+                out.append([v * self.scale for v in vals])
+                del self.buf[:F]
+            else:
+                del self.buf[0]
+                self.bad += 1
+        return out
+
+
+class StreamDevice(ModbusDevice):
+    """High-speed mode: the logger streams 32-bit frames at the send interval."""
+
+    def __init__(self, ser: SerialLike, address: int = 1, channels: int = 9, interval_s: float = 0.01):
+        super().__init__(ser, address, channels)
+        self.interval_s = max(0.001, interval_s)
+        self.parser: ActiveUploadParser | None = None
+        self.streaming = False
+        self._t_next = 0.0
+
+    def start_stream(self) -> None:
+        decimals = int(round(self.read_param(R.DECIMALS)))
+        self.write_param(R.SEND_INTERVAL, self.interval_s)
+        self.write_param(R.RS485_MODE, R.MODE_UPLOAD_32)
+        self.parser = ActiveUploadParser(decimals)
+        self.ser.reset_input_buffer()
+        self.streaming = True
+        self._t_next = time.monotonic()
+
+    def stop_stream(self) -> None:
+        if not self.streaming:
+            return
+        self.streaming = False
+        # The logger keeps streaming, so retry the mode write a few times.
+        for _ in range(5):
+            try:
+                self.write_param(R.RS485_MODE, R.MODE_MODBUS)
+                return
+            except (DeviceError, mb.ModbusError):
+                time.sleep(0.05)
+
+    def run_command(self, fn):
+        """Pause the stream, run a Modbus command, resume."""
+        was = self.streaming
+        if was:
+            self.stop_stream()
+        try:
+            return fn()
+        finally:
+            if was:
+                self.start_stream()
+
+    def read_samples(self) -> list[tuple[float, list[float]]]:
+        if not self.streaming:
+            return super().read_samples()
+        n = getattr(self.ser, "in_waiting", 0) or 1
+        frames = self.parser.feed(self.ser.read(n))
+        out = []
+        now = time.monotonic()
+        for f in frames:
+            # device-paced timestamps, re-synced if they drift behind arrival time
+            if self._t_next > now or now - self._t_next > 0.5:
+                self._t_next = now
+            out.append((self._t_next, f[: self.channels]))
+            self._t_next += self.interval_s
+        return out
+
+    def close(self) -> None:
+        try:
+            self.stop_stream()
+        finally:
+            super().close()
