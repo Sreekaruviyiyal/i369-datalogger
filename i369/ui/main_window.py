@@ -641,7 +641,7 @@ class MainWindow(QMainWindow):
             return
         rd = lambda a: self.acq.device_call(lambda d: d.read_param(a)).result(timeout=5)
         wr = lambda a, v: self.acq.device_call(lambda d: d.write_param(a, v)).result(timeout=5)
-        DeviceParamsDialog(rd, wr, self).exec()
+        DeviceParamsDialog(rd, wr, self, channels=self.project.variant, raw_fn=lambda: dict(self.last_raw)).exec()
 
     def factory_reset(self):
         if QMessageBox.warning(self, "Factory settings",

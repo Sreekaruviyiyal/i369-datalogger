@@ -424,14 +424,35 @@ class ChannelTable(QWidget):
                 self.table.item(r, 7).setText(f"{values[ch]:.{decimals.get(ch, 3)}f}")
 
 
-class DeviceParamsDialog(QDialog):
-    """Read and write the logger's filter and zero settings."""
+CHANNEL_PARAMS = [
+    ("Zero point", R.CH_ZERO_POINT), ("Coefficient", R.CH_COEFFICIENT), ("Sensitivity (mV/V)", R.CH_SENSITIVITY),
+    ("Hardware full", R.CH_HW_FULL), ("Hardware zero", R.CH_HW_ZERO), ("Sensor range", R.CH_SENSOR_RANGE),
+]
 
-    def __init__(self, read_fn, write_fn, parent=None):
+
+class DeviceParamsDialog(QDialog):
+    """Read and write the logger's filter and zero settings, and show each channel's internal scaling."""
+
+    def __init__(self, read_fn, write_fn, parent=None, channels: int = 9, raw_fn=None):
         super().__init__(parent)
         self.setWindowTitle("Logger parameters")
+        self.resize(820, 560)
         self.read_fn, self.write_fn = read_fn, write_fn
-        f = QFormLayout(self)
+        self.channels, self.raw_fn = channels, raw_fn
+        outer = QVBoxLayout(self)
+        box = QGroupBox("Channel scaling inside the logger (read only)")
+        bl = QVBoxLayout(box)
+        self.ch_table = QTableWidget(channels, len(CHANNEL_PARAMS) + 1)
+        self.ch_table.setHorizontalHeaderLabels([n for n, _ in CHANNEL_PARAMS] + ["Live raw"])
+        self.ch_table.setVerticalHeaderLabels([f"Ch{i + 1}" for i in range(channels)])
+        self.ch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        bl.addWidget(self.ch_table)
+        copy = QPushButton("Copy table"); copy.clicked.connect(self._copy)
+        bl.addWidget(copy, 0, Qt.AlignRight)
+        outer.addWidget(box, 1)
+        gbox = QGroupBox("Filter and zero settings")
+        outer.addWidget(gbox)
+        f = QFormLayout(gbox)
         self.spins = {}
         for label, (addr, lo, hi) in R.EDITABLE_PARAMS.items():
             s = QDoubleSpinBox(); s.setRange(lo, hi); s.setDecimals(0)
@@ -443,15 +464,31 @@ class DeviceParamsDialog(QDialog):
         row.addWidget(rb); row.addWidget(wb)
         f.addRow(row)
         bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
-        f.addRow(bb)
+        outer.addWidget(bb)
         self.read_all()
 
     def read_all(self):
         try:
             for addr, s in self.spins.items():
                 s.setValue(self.read_fn(addr))
+            raws = self.raw_fn() if self.raw_fn else {}
+            for i in range(self.channels):
+                for j, (_n, off) in enumerate(CHANNEL_PARAMS):
+                    v = self.read_fn(R.channel_param_address(i + 1, off))
+                    self.ch_table.setItem(i, j, QTableWidgetItem(f"{v:.6g}"))
+                r = raws.get(i + 1)
+                self.ch_table.setItem(i, len(CHANNEL_PARAMS), QTableWidgetItem("" if r is None else f"{r:.6g}"))
         except Exception as e:
             QMessageBox.warning(self, "Logger parameters", f"Could not read parameters: {e}")
+
+    def _copy(self):
+        from PySide6.QtWidgets import QApplication
+        t = self.ch_table
+        rows = ["\t".join(["Channel"] + [t.horizontalHeaderItem(c).text() for c in range(t.columnCount())])]
+        for r in range(t.rowCount()):
+            rows.append("\t".join([f"Ch{r + 1}"] + [(t.item(r, c).text() if t.item(r, c) else "")
+                                                   for c in range(t.columnCount())]))
+        QApplication.clipboard().setText("\n".join(rows))
 
     def write_all(self):
         try:

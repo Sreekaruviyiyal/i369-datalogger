@@ -208,3 +208,16 @@ def test_variant_change_rebuilds_tiles(app, win):
     assert sorted(win.board.tiles) == [1, 2, 3, 4, 5, 6]
     win.conn.variant.setCurrentIndex(win.conn.variant.findData(3))
     assert sorted(win.board.tiles) == [1, 2, 3]
+
+
+def test_device_params_shows_channel_scaling(app, win):
+    from i369.core import registers as R
+    from i369.ui.panels import DeviceParamsDialog
+    win.conn.sim.setChecked(True)
+    win.conn.variant.setCurrentIndex(win.conn.variant.findData(3))
+    win.connect_device()
+    win.fake.regs[R.channel_param_address(2, R.CH_SENSITIVITY)] = 2.0
+    rd = lambda a: win.acq.device_call(lambda d: d.read_param(a)).result(timeout=5)
+    dlg = DeviceParamsDialog(rd, lambda a, v: None, win, channels=3, raw_fn=lambda: {1: 1.5})
+    assert dlg.ch_table.item(1, 2).text() == "2"
+    assert dlg.ch_table.item(0, 6).text() == "1.5"
