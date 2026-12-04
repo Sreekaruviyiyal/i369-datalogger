@@ -270,3 +270,25 @@ def test_indicator_decimals_from_style_dialog(app, win, monkeypatch):
     monkeypatch.setattr(indicators.StyleDialog, "exec", lambda self: (self.decimals.setValue(1), True)[1])
     win.edit_style(1)
     assert win.project.channels[0].decimals == 1
+
+
+def test_channel_uses_chosen_library_calibration(app, win):
+    from i369.core.calibration import Calibration, CalPoint
+    from i369.core.sensors import Sensor
+    s = win.library.add(Sensor(name="Disp 10", sensor_type="Displacement", capacity=10, capacity_unit="mm"))
+    old = Calibration(method="poly", order=1, unit="mm", points=[CalPoint(0, 0.0), CalPoint(10, 2.0)]).fit()
+    new = Calibration(method="poly", order=1, unit="mm", points=[CalPoint(0, 0.0), CalPoint(20, 2.0)]).fit()
+    s.add_calibration(old); s.add_calibration(new)
+    win.channels_changed(rebuild_table=True)
+    t = win.channel_table.table
+    sensor = t.cellWidget(0, 2)
+    sensor.setCurrentIndex(sensor.findData(s.id))
+    pump(app, 0.2)
+    assert win.processors[1].cal.id == new.id  # sensor's active calibration by default
+    calc = t.cellWidget(0, 3)
+    assert calc.isEnabled() and calc.count() == 3
+    calc.setCurrentIndex(calc.findData(old.id))
+    pump(app, 0.2)
+    assert win.project.channels[0].calibration_id == old.id
+    assert win.processors[1].cal.id == old.id
+    assert win.processors[1].value(1.0) == pytest.approx(5.0)

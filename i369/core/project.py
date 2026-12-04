@@ -57,7 +57,8 @@ class ChannelConfig:
     enabled: bool = True
     name: str = ""
     sensor_id: str = ""
-    unit: str = "raw"
+    calibration_id: str = ""  # "" = the sensor's active calibration
+    unit: str = "mV/V"
     decimals: int = 3
     color: str = "#1f77b4"
     tare: float = 0.0

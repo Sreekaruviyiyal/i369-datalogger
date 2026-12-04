@@ -17,7 +17,10 @@ class ChannelProcessor:
         self.ch = ch
         self.cfg = cfg
         self.sensor = library.get(cfg.sensor_id)
-        self.cal: Calibration | None = self.sensor.active if self.sensor else None
+        self.cal: Calibration | None = None
+        if self.sensor:
+            chosen = [c for c in self.sensor.calibrations if c.id == cfg.calibration_id]
+            self.cal = chosen[0] if chosen else self.sensor.active
         self.sensor_type = self.sensor.sensor_type if self.sensor else "Generic bridge"
         self.units = project.units
         self.factor = 1.0

@@ -333,7 +333,8 @@ class ChannelTable(QWidget):
     calibrateRequested = Signal(int)
     deviceZeroRequested = Signal(int)
 
-    COLS = ["On", "Name", "Sensor", "Unit", "Decimals", "Colour", "Raw", "Value", "", "", "", ""]
+    COLS = ["On", "Name", "Sensor", "Calibration", "Unit", "Decimals", "Colour", "Raw (mV/V)", "Value",
+            "", "", "", ""]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -346,8 +347,8 @@ class ChannelTable(QWidget):
         h.setSectionResizeMode(2, QHeaderView.Stretch)
         self.table.verticalHeader().setVisible(False)
         lay.addWidget(self.table)
-        self.hint = QLabel("Assign a sensor from the sensor library to show engineering units. "
-                           "Channels without a sensor show the logger's raw reading.")
+        self.hint = QLabel("Pick a sensor from the sensor library, then the calibration to use. "
+                           "Channels without a sensor show the bridge signal in mV/V.")
         self.hint.setStyleSheet("color:#555")
         lay.addWidget(self.hint)
         self.project: Project | None = None
@@ -377,22 +378,33 @@ class ChannelTable(QWidget):
             sensor.setCurrentIndex(max(0, sensor.findData(c.sensor_id)))
             sensor.currentIndexChanged.connect(lambda _i, i=r, w=sensor: self._sensor(i, w.currentData(), library))
             t.setCellWidget(r, 2, sensor)
-            unit = QComboBox()
             s = library.get(c.sensor_id)
+            calc = QComboBox()
+            if s and s.calibrations:
+                act = s.active
+                calc.addItem(f"Sensor's active ({act.id}, {act.date})" if act else "Sensor's active", "")
+                for cal in reversed(s.calibrations):
+                    calc.addItem(f"{cal.id}  {cal.date}  [{cal.unit}]", cal.id)
+                calc.setCurrentIndex(max(0, calc.findData(c.calibration_id)))
+            else:
+                calc.addItem("— none —", ""); calc.setEnabled(False)
+            calc.currentIndexChanged.connect(lambda _i, i=r, w=calc: self._calibration(i, w.currentData(), library))
+            t.setCellWidget(r, 3, calc)
+            unit = QComboBox()
             if s:
                 unit.addItems(project.units.names_for(s.sensor_type))
                 unit.setCurrentText(c.unit or (s.active.unit if s.active else ""))
             else:
                 unit.addItem("mV/V"); unit.setEnabled(False)
             unit.currentTextChanged.connect(lambda v, i=r: self._unit(i, v))
-            t.setCellWidget(r, 3, unit)
+            t.setCellWidget(r, 4, unit)
             dec = QSpinBox(); dec.setRange(0, 8); dec.setValue(c.decimals)
             dec.valueChanged.connect(lambda v, i=r: self._set(i, "decimals", v))
-            t.setCellWidget(r, 4, dec)
+            t.setCellWidget(r, 5, dec)
             col = ColorButton(c.color)
             col.colorChanged.connect(lambda v, i=r: self._set(i, "color", v))
-            t.setCellWidget(r, 5, col)
-            for k in (6, 7):
+            t.setCellWidget(r, 6, col)
+            for k in (7, 8):
                 it = QTableWidgetItem("—"); it.setFlags(Qt.ItemIsEnabled)
                 it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 t.setItem(r, k, it)
@@ -403,7 +415,7 @@ class ChannelTable(QWidget):
                     ("Calibrate…", self.calibrateRequested, "Calibrate the sensor on this channel"))):
                 b = QPushButton(text); b.setToolTip(tip)
                 b.clicked.connect(lambda _=False, s=sig, chn=ch: s.emit(chn))
-                t.setCellWidget(r, 8 + k, b)
+                t.setCellWidget(r, 9 + k, b)
         self._building = False
 
     def _set(self, i, attr, v):
@@ -417,12 +429,26 @@ class ChannelTable(QWidget):
             return
         c = self.project.channels[i]
         c.sensor_id = sensor_id
+        c.calibration_id = ""
         s = library.get(sensor_id)
         c.unit = (s.active.unit if s and s.active else (s.capacity_unit if s else "mV/V")) or "mV/V"
         c.tare = 0.0
         if s and (not c.name.strip() or c.name.startswith("Channel ")):
             c.name = s.name
         # rebuild after this signal returns: the combo box that sent it is replaced
+        QTimer.singleShot(0, lambda: (self.rebuild(self.project, library), self.changed.emit()))
+
+    def _calibration(self, i, cal_id, library):
+        if self._building:
+            return
+        c = self.project.channels[i]
+        c.calibration_id = cal_id or ""
+        s = library.get(c.sensor_id)
+        cal = next((x for x in s.calibrations if x.id == cal_id), None) if s else None
+        cal = cal or (s.active if s else None)
+        if cal and cal.unit:
+            c.unit = cal.unit
+        c.tare = 0.0
         QTimer.singleShot(0, lambda: (self.rebuild(self.project, library), self.changed.emit()))
 
     def _unit(self, i, unit):
@@ -436,8 +462,8 @@ class ChannelTable(QWidget):
         for r in range(self.table.rowCount()):
             ch = r + 1
             if ch in raws:
-                self.table.item(r, 6).setText(f"{raws[ch]:.6g}")
-                self.table.item(r, 7).setText(f"{values[ch]:.{decimals.get(ch, 3)}f}")
+                self.table.item(r, 7).setText(f"{raws[ch]:.6g}")
+                self.table.item(r, 8).setText(f"{values[ch]:.{decimals.get(ch, 3)}f}")
 
 
 CHANNEL_PARAMS = [

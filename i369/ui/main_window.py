@@ -407,6 +407,7 @@ class MainWindow(QMainWindow):
             sensor.add_calibration(w.result_cal)
             self.library.save()
             self.project.channels[ch - 1].unit = w.result_cal.unit
+            self.project.channels[ch - 1].calibration_id = w.result_cal.id
             self.project.channels[ch - 1].tare = 0.0
             self.channels_changed(rebuild_table=True)
 
