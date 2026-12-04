@@ -502,6 +502,23 @@ class DeviceParamsDialog(QDialog):
     def _digital_cal(self):
         ch = self.dc_channel.currentData()
         sens, rng = self.dc_sens.value(), self.dc_range.value()
+        hw = {}
+        try:
+            cur = self.chan_fn(ch) if self.chan_fn else {}
+        except Exception:
+            cur = {}
+        if cur.get(R.CH_HW_FULL, 1) == 0:
+            ans = QMessageBox.question(
+                self, "Digital calibration",
+                f"Ch{ch} has Hardware full = 0, which a factory reset can leave behind. The logger's digital "
+                f"calibration scales from this reference, so it cannot work while it is 0.\n\n"
+                f"Restore the manual's factory reference first (Hardware zero {R.FACTORY_HW_ZERO}, "
+                f"Hardware full {R.FACTORY_HW_FULL})?",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+            if ans == QMessageBox.Cancel:
+                return
+            if ans == QMessageBox.Yes:
+                hw = {"hw_full": R.FACTORY_HW_FULL, "hw_zero": R.FACTORY_HW_ZERO}
         if QMessageBox.question(
                 self, "Digital calibration",
                 f"Set Ch{ch} to {sens:.4f} mV/V and full-scale reading {rng}, then run the logger's digital "
@@ -509,14 +526,20 @@ class DeviceParamsDialog(QDialog):
                 QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
             return
         try:
-            self.digital_cal_fn(ch, sens, rng)
+            self.digital_cal_fn(ch, sens, rng, **hw)
         except Exception as e:
             QMessageBox.warning(self, "Digital calibration", f"Digital calibration failed: {e}")
             return
         self.read_all()
+        try:
+            after = self.chan_fn(ch) if self.chan_fn else {}
+        except Exception:
+            after = {}
+        state = "  ".join(f"{n}: {after[off]:.6g}" for n, off in CHANNEL_PARAMS if off in after)
         QMessageBox.information(self, "Digital calibration",
-                                f"Done. At full rated output Ch{ch} should now read about {rng} "
-                                f"(the logger's display decimals still apply). Zero the channel with no load.")
+                                f"Command sent. Ch{ch} in the logger now reads back:\n{state}\n\n"
+                                f"Release the sensor and zero Ch{ch}. At full rated output it should then read "
+                                f"about {rng} (the logger's display decimals still apply).")
 
     def _copy(self):
         from PySide6.QtWidgets import QApplication

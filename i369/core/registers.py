@@ -24,6 +24,8 @@ CH_BLOCK_LEN = 12  # registers covering zero point .. sensor range
 # channel blocks are always read in long mode.
 CH_LONG_BASE = 512
 SENSITIVITY_LONG_SCALE = 10000  # long 20000 = 2.0000 mV/V
+FACTORY_HW_FULL = 202700  # manual default; a factory reset can leave it at 0
+FACTORY_HW_ZERO = 0
 
 # Global parameters, float-mode addresses
 RS232_MODE = 180

@@ -221,7 +221,7 @@ def test_device_params_shows_channel_scaling(app, win):
     win.fake.regs[0] = 8.2
     rd = lambda a: win.acq.device_call(lambda d: d.read_param(a)).result(timeout=5)
     ch = lambda c: win.acq.device_call(lambda d: d.read_channel_params(c)).result(timeout=5)
-    dc = lambda c, s, r: win.acq.device_call(lambda d: d.digital_calibrate(c, s, r)).result(timeout=5)
+    dc = lambda c, s, r, **hw: win.acq.device_call(lambda d: d.digital_calibrate(c, s, r, **hw)).result(timeout=5)
     dlg = DeviceParamsDialog(rd, lambda a, v: None, win, channels=3, raw_fn=lambda: {1: 1.5},
                              chan_fn=ch, digital_cal_fn=dc)
     assert dlg.ch_table.item(1, 2).text() == "1.3"
@@ -231,3 +231,6 @@ def test_device_params_shows_channel_scaling(app, win):
     assert win.fake.long_regs[R.channel_param_long_address(1, R.CH_SENSITIVITY)] == 20000
     assert win.fake.long_regs[R.channel_param_long_address(1, R.CH_SENSOR_RANGE)] == 20000
     assert win.fake.commands[-1] == 21
+    dc(2, 2.0, 10000, hw_full=R.FACTORY_HW_FULL, hw_zero=0)
+    assert win.fake.long_regs[R.channel_param_long_address(2, R.CH_HW_FULL)] == 202700
+    assert win.fake.commands[-1] == 22

@@ -202,8 +202,17 @@ class ModbusDevice:
     def write_long_param(self, long_address: int, value: int) -> None:
         self._retry(lambda: self.write_registers(long_address, mb.encode_long(int(value))))
 
-    def digital_calibrate(self, channel: int, sensitivity_mvv: float, sensor_range: int) -> None:
-        """Manual section 6.5: write sensitivity, then sensor range, then command 20+n."""
+    def digital_calibrate(self, channel: int, sensitivity_mvv: float, sensor_range: int,
+                          hw_full: int | None = None, hw_zero: int | None = None) -> None:
+        """Manual section 6.5: write sensitivity, then sensor range, then command 20+n.
+
+        hw_full / hw_zero optionally restore the channel's hardware reference first
+        (digital calibration has nothing to scale from while hardware full is 0).
+        """
+        if hw_zero is not None:
+            self.write_long_param(R.channel_param_long_address(channel, R.CH_HW_ZERO), int(hw_zero))
+        if hw_full is not None:
+            self.write_long_param(R.channel_param_long_address(channel, R.CH_HW_FULL), int(hw_full))
         self.write_long_param(R.channel_param_long_address(channel, R.CH_SENSITIVITY),
                               round(sensitivity_mvv * R.SENSITIVITY_LONG_SCALE))
         self.write_long_param(R.channel_param_long_address(channel, R.CH_SENSOR_RANGE), int(sensor_range))
