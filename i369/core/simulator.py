@@ -141,6 +141,10 @@ class FakeI369Serial:
             elif code == R.CMD_ZERO_ALL:
                 for i in range(self.channels):
                     self.offsets[i] += vals[i]
+            elif 51 <= code <= 69 and code % 10:
+                ch = code % 10
+                off = R.CH_HW_ZERO if code < 60 else R.CH_HW_FULL
+                self.long_regs[R.channel_param_long_address(ch, off)] = round(vals[ch - 1] * 101350)
             elif code == R.CMD_FACTORY_RESET:
                 self.offsets = [0.0] * R.MAX_CHANNELS
             return

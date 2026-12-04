@@ -434,13 +434,13 @@ class DeviceParamsDialog(QDialog):
     """Read and write the logger's filter and zero settings, and show each channel's internal scaling."""
 
     def __init__(self, read_fn, write_fn, parent=None, channels: int = 9, raw_fn=None,
-                 chan_fn=None, digital_cal_fn=None):
+                 chan_fn=None, digital_cal_fn=None, command_fn=None):
         super().__init__(parent)
         self.setWindowTitle("Logger parameters")
         self.resize(820, 640)
         self.read_fn, self.write_fn = read_fn, write_fn
         self.channels, self.raw_fn = channels, raw_fn
-        self.chan_fn, self.digital_cal_fn = chan_fn, digital_cal_fn
+        self.chan_fn, self.digital_cal_fn, self.command_fn = chan_fn, digital_cal_fn, command_fn
         outer = QVBoxLayout(self)
         box = QGroupBox("Channel scaling inside the logger (read only)")
         bl = QVBoxLayout(box)
@@ -454,7 +454,8 @@ class DeviceParamsDialog(QDialog):
         outer.addWidget(box, 1)
         if digital_cal_fn is not None:
             dbox = QGroupBox("Digital calibration inside the logger (manual section 6.5)")
-            dl = QHBoxLayout(dbox)
+            dv = QVBoxLayout(dbox)
+            dl = QHBoxLayout(); dv.addLayout(dl)
             self.dc_channel = QComboBox()
             for i in range(channels):
                 self.dc_channel.addItem(f"Ch{i + 1}", i + 1)
@@ -466,6 +467,13 @@ class DeviceParamsDialog(QDialog):
             for w in (QLabel("Channel"), self.dc_channel, QLabel("Sensitivity"), self.dc_sens,
                       QLabel("Full-scale reading"), self.dc_range, dc):
                 dl.addWidget(w)
+            if command_fn is not None:
+                hl = QHBoxLayout(); dv.addLayout(hl)
+                hz = QPushButton("Save hardware zero (sensor released)")
+                hz.clicked.connect(lambda: self._hw_save(R.CMD_HW_ZERO_SAVE_BASE, "Hardware zero"))
+                hf = QPushButton("Save hardware full (sensor at full output)")
+                hf.clicked.connect(lambda: self._hw_save(R.CMD_HW_FULL_SAVE_BASE, "Hardware full"))
+                hl.addWidget(QLabel("Capture the sensor's real signal:")); hl.addWidget(hz); hl.addWidget(hf)
             outer.addWidget(dbox)
         gbox = QGroupBox("Filter and zero settings")
         outer.addWidget(gbox)
@@ -498,6 +506,18 @@ class DeviceParamsDialog(QDialog):
                 self.ch_table.setItem(i, len(CHANNEL_PARAMS), QTableWidgetItem("" if r is None else f"{r:.6g}"))
         except Exception as e:
             QMessageBox.warning(self, "Logger parameters", f"Could not read parameters: {e}")
+
+    def _hw_save(self, base: int, what: str):
+        ch = self.dc_channel.currentData()
+        if QMessageBox.question(self, what, f"Store Ch{ch}'s present input signal as its {what.lower()} "
+                                f"inside the logger?", QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            self.command_fn(base + ch)
+        except Exception as e:
+            QMessageBox.warning(self, what, f"{what} save failed: {e}")
+            return
+        self.read_all()
 
     def _digital_cal(self):
         ch = self.dc_channel.currentData()
