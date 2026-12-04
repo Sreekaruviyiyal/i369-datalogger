@@ -19,7 +19,7 @@ from ..core import rates
 from ..core import registers as R
 from ..core.acquisition import Acquisition
 from ..core.csvlog import ColumnInfo, CsvLogger, read_log
-from ..core.device import ModbusDevice, StreamDevice, open_serial
+from ..core.device import ModbusDevice, StreamDevice, open_serial, port_rank
 from ..core.project import PROJECT_EXT, ChartConfig, Project
 from ..core.registers import MAX_CHANNELS
 from ..core.sensors import LIBRARY_EXT, Sensor, SensorLibrary
@@ -493,6 +493,10 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------- device
     def _conn_changed(self):
+        v = self.conn.variant.currentData()
+        if v and v != self.project.variant and not self.acq:
+            self.project.variant = v
+            self.channels_changed(rebuild_table=True)
         mode = self.conn.mode.currentData()
         baud = self.conn.baud.currentData()
         self.logp.set_limit(rates.max_rate(baud, mode, self.conn.variant.currentData()), baud, mode)
@@ -508,7 +512,7 @@ class MainWindow(QMainWindow):
         else:
             ser = open_serial(c.port, c.baud, c.stop_bits, timeout=c.timeout_ms / 1000.0)
         dev = cls(ser, c.address, n) if cls is ModbusDevice else cls(ser, c.address, n, 1.0 / self.logp.rate.value())
-        if not dev.ping() and not c.simulator:
+        if not dev.ping() and not c.simulator and not dev.port_failed:
             # FR-02: the logger may be set to another baud rate; try the others before giving up
             for baud in (19200, 115200, 9600, 57600, 38400, 4800, 2400):
                 if baud == c.baud:
@@ -521,6 +525,11 @@ class MainWindow(QMainWindow):
                     self._found_baud = baud
                     c.baud = baud
                     return dev
+        if dev.port_failed:
+            dev.close()
+            raise ConnectionError(f"Could not use {c.port}: {dev.last_error}\n\n"
+                                  "Choose the USB-RS485 adapter's port (for example USB-SERIAL CH340/CH343, "
+                                  "FTDI or CP210x).")
         if not dev.ping():
             dev.close()
             raise ConnectionError(
@@ -543,6 +552,17 @@ class MainWindow(QMainWindow):
                 return
             if wanted and wanted not in self.conn.available_ports():
                 self.statusBar().showMessage(f"{wanted} is not present; trying {self.conn.port_name()}", 8000)
+            desc = dict(ports).get(self.conn.port_name(), "")
+            if port_rank(desc) == 2:
+                usb = [d for d, ds in ports if port_rank(ds) == 0]
+                hint = f" The USB adapter looks like {usb[0]} ({dict(ports)[usb[0]]})." if usb else ""
+                if QMessageBox.question(self, "Connect", f"{self.conn.port_name()} is a {desc}, not a USB-RS485 "
+                                        f"adapter.{hint}\n\nConnect to {self.conn.port_name()} anyway?") \
+                        != QMessageBox.Yes:
+                    if usb:
+                        self.conn.port.setCurrentIndex(self.conn.port.findData(usb[0]))
+                    self.conn.set_connected(False)
+                    return
         self.project.variant = self.conn.store(self.project.connection)
         c = self.project.connection
         if not c.simulator and not c.port:

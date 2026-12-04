@@ -189,3 +189,22 @@ def test_baud_autodetect(app, win, monkeypatch):
     win.connect_device()
     assert win.acq is not None
     assert win.conn.baud.currentData() == 19200
+
+
+def test_autoselect_skips_bluetooth(app, win, monkeypatch):
+    import i369.ui.panels as panels
+    monkeypatch.setattr(panels, "list_ports", lambda: [
+        ("COM13", "USB-Enhanced-SERIAL CH343 (COM13)"),
+        ("COM3", "Standard Serial over Bluetooth link (COM3)"),
+        ("COM4", "Standard Serial over Bluetooth link (COM4)")])
+    win.conn.sim.setChecked(False)
+    win.conn.port.clear()
+    win.conn.refresh_ports()
+    assert win.conn.port_name() == "COM13"
+
+
+def test_variant_change_rebuilds_tiles(app, win):
+    win.conn.variant.setCurrentIndex(win.conn.variant.findData(6))
+    assert sorted(win.board.tiles) == [1, 2, 3, 4, 5, 6]
+    win.conn.variant.setCurrentIndex(win.conn.variant.findData(3))
+    assert sorted(win.board.tiles) == [1, 2, 3]

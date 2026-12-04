@@ -258,3 +258,22 @@ def test_open_missing_port_raises_port_error():
     with pytest.raises(PortError) as e:
         open_serial("/dev/does-not-exist-i369", 19200)
     assert "not on this computer" in str(e.value)
+
+
+def test_port_ranking_prefers_usb_over_bluetooth():
+    from i369.core.device import port_rank
+    assert port_rank("Standard Serial over Bluetooth link (COM3)", "BTHENUM\\{0000}") == 2
+    assert port_rank("USB-Enhanced-SERIAL CH343 (COM13)", "USB VID:PID=1A86:55D3") == 0
+    assert port_rank("Communications Port (COM1)", "ACPI\\PNP0501") == 1
+
+
+def test_write_timeout_becomes_clear_error():
+    from i369.core.device import DeviceError
+
+    class BadPort(FakeI369Serial):
+        def write(self, data):
+            raise Exception("Write timeout")
+
+    dev = ModbusDevice(BadPort())
+    assert not dev.ping()
+    assert "write timeout" in dev.last_error and "Bluetooth" in dev.last_error

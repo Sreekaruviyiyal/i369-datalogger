@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from ..core import rates
 from ..core import registers as R
-from ..core.device import is_usb_port, list_ports
+from ..core.device import is_usb_port, list_ports, port_rank
 from ..core.project import ConnectionSettings, LoggingSettings, Project
 from ..core.sensors import SensorLibrary
 from .common import ColorButton
@@ -98,9 +98,15 @@ class ConnectionPanel(QWidget):
         elif ports:
             usb = [k for k, (_d, desc) in enumerate(ports) if is_usb_port(desc)]
             self.port.setCurrentIndex(usb[0] if usb else 0)
+        # gray out ports that cannot be the logger (Bluetooth links)
+        for k, (_d, desc) in enumerate(ports):
+            if port_rank(desc) == 2:
+                self.port.setItemData(k, "Bluetooth or modem link: not the USB-RS485 adapter", Qt.ToolTipRole)
         else:
             self.port.setEditText("")
         self.port.blockSignals(False)
+        if self.port.currentIndex() >= 0:  # the edit text is not updated while signals are blocked
+            self.port.setEditText(self.port.itemText(self.port.currentIndex()))
         self._show_port_hint(cur, ports)
         return ports
 

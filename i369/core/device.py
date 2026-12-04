@@ -28,26 +28,37 @@ class DeviceError(Exception):
     pass
 
 
-USB_HINTS = ("485", "FTDI", "CH340", "CH341", "CP210", "PL2303", "USB")
+USB_HINTS = ("485", "FTDI", "FT232", "CH340", "CH341", "CH343", "CH9102", "CP210", "PL2303", "USB")
+NOT_ADAPTER_HINTS = ("BLUETOOTH", "BTHENUM", "MODEM", "INTEL(R) ACTIVE MANAGEMENT", "AMT SOL")
 
 
-def is_usb_port(description: str) -> bool:
-    return any(k in description.upper() for k in USB_HINTS)
+def port_rank(description: str, hwid: str = "") -> int:
+    """0 = USB serial adapter, 1 = other, 2 = Bluetooth/modem links (never the logger)."""
+    text = f"{description} {hwid}".upper()
+    if any(k in text for k in NOT_ADAPTER_HINTS):
+        return 2
+    if any(k in text for k in USB_HINTS) or "VID:PID" in text or "VID_" in text:
+        return 0
+    return 1
+
+
+def is_usb_port(description: str, hwid: str = "") -> bool:
+    return port_rank(description, hwid) == 0
 
 
 def list_ports() -> list[tuple[str, str]]:
-    """(device, description) for each serial port, USB-RS485 adapters first."""
+    """(device, description) for each serial port: USB adapters first, Bluetooth links last."""
     try:
         from serial.tools import list_ports as lp
     except ImportError:  # pragma: no cover
         return []
-    ports = [(p.device, p.description or p.device) for p in lp.comports()]
-
-    def key(p):
-        num = "".join(ch for ch in p[0] if ch.isdigit())
-        return (0 if is_usb_port(p[1]) else 1, int(num) if num else 0, p[0])
-    ports.sort(key=key)
-    return ports
+    ranked = []
+    for p in lp.comports():
+        desc = p.description or p.device
+        num = "".join(ch for ch in p.device if ch.isdigit())
+        ranked.append(((port_rank(desc, p.hwid or ""), int(num) if num else 0, p.device), (p.device, desc)))
+    ranked.sort(key=lambda r: r[0])
+    return [r[1] for r in ranked]
 
 
 class PortError(ConnectionError):
@@ -96,11 +107,21 @@ class ModbusDevice:
         self.address = address
         self.channels = channels
         self.errors = 0
+        self.last_error = ""
+        self.port_failed = False  # the port itself failed (not just no reply)
 
     # -- low level ------------------------------------------------------
     def _transact(self, req: bytes, resp_len: int) -> bytes:
-        self.ser.reset_input_buffer()
-        self.ser.write(req)
+        try:
+            self.ser.reset_input_buffer()
+            self.ser.write(req)
+        except Exception as e:  # serial.SerialTimeoutException, SerialException, OSError
+            self.errors += 1
+            self.port_failed = True
+            if "timeout" in str(e).lower():
+                raise DeviceError("the port did not accept data (write timeout). This is usually not the "
+                                  "USB-RS485 adapter, for example a Bluetooth serial port.") from e
+            raise DeviceError(f"port error: {e}") from e
         data = self._read_exact(5)
         if len(data) == 5 and data[1] & 0x80:
             raise mb.ModbusError(f"device exception {data[2]}")
@@ -154,8 +175,10 @@ class ModbusDevice:
     def ping(self) -> bool:
         try:
             self.read_param(R.DECIMALS)
+            self.last_error = ""
             return True
-        except (DeviceError, mb.ModbusError):
+        except (DeviceError, mb.ModbusError) as e:
+            self.last_error = str(e)
             return False
 
     def detect_channels(self, reads: int = 5) -> int:
