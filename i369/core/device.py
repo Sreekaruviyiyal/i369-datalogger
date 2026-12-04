@@ -109,9 +109,37 @@ class ModbusDevice:
         self.errors = 0
         self.last_error = ""
         self.port_failed = False  # the port itself failed (not just no reply)
+        self._last_io = 0.0
+        self.retries = 2  # for parameter reads/writes and commands (not live polling)
 
     # -- low level ------------------------------------------------------
+    def _gap(self) -> float:
+        """Modbus needs 3.5 silent characters between frames; at least 2 ms so the logger can recover."""
+        baud = getattr(self.ser, "baudrate", 19200) or 19200
+        return max(0.002, 3.5 * 11 / float(baud))
+
     def _transact(self, req: bytes, resp_len: int) -> bytes:
+        wait = self._last_io + self._gap() - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        try:
+            return self._transact_once(req, resp_len)
+        finally:
+            self._last_io = time.monotonic()
+
+    def _retry(self, fn):
+        last = None
+        for attempt in range(self.retries + 1):
+            try:
+                return fn()
+            except (DeviceError, mb.ModbusError) as e:
+                if self.port_failed:
+                    raise
+                last = e
+                time.sleep(0.02 * (attempt + 1))
+        raise last
+
+    def _transact_once(self, req: bytes, resp_len: int) -> bytes:
         try:
             self.ser.reset_input_buffer()
             self.ser.write(req)
@@ -158,13 +186,13 @@ class ModbusDevice:
         return mb.decode_floats(payload)
 
     def read_param(self, float_address: int) -> float:
-        return mb.decode_floats(self.read_registers(float_address, 2))[0]
+        return self._retry(lambda: mb.decode_floats(self.read_registers(float_address, 2))[0])
 
     def write_param(self, float_address: int, value: float) -> None:
-        self.write_registers(float_address, mb.encode_float(value))
+        self._retry(lambda: self.write_registers(float_address, mb.encode_float(value)))
 
     def command(self, code: int) -> None:
-        self.write_registers(R.COMMAND, mb.encode_long(code))
+        self._retry(lambda: self.write_registers(R.COMMAND, mb.encode_long(code)))
 
     def zero(self, channel: int | None = None) -> None:
         self.command(R.CMD_ZERO_ALL if channel is None else R.CMD_ZERO_BASE + channel)

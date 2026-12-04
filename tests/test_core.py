@@ -277,3 +277,29 @@ def test_write_timeout_becomes_clear_error():
     dev = ModbusDevice(BadPort())
     assert not dev.ping()
     assert "write timeout" in dev.last_error and "Bluetooth" in dev.last_error
+
+
+def test_param_read_retries_after_missed_reply():
+    class Flaky(FakeI369Serial):
+        drops = 2
+
+        def write(self, data):
+            if self.drops:
+                self.drops -= 1
+                return len(data)  # logger ignores the request
+            return super().write(data)
+
+    ser = Flaky(seed=5)
+    ser.timeout = 0.05
+    dev = ModbusDevice(ser)
+    assert dev.read_param(R.FILTER_COEFF) == 8
+    assert dev.errors == 2
+
+
+def test_frames_are_spaced():
+    ser = FakeI369Serial(seed=6)
+    dev = ModbusDevice(ser)
+    t0 = time.monotonic()
+    for _ in range(10):
+        dev.read_param(R.DECIMALS)
+    assert time.monotonic() - t0 >= 9 * 0.002
