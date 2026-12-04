@@ -26,6 +26,13 @@ CH_LONG_BASE = 512
 SENSITIVITY_LONG_SCALE = 10000  # long 20000 = 2.0000 mV/V
 FACTORY_HW_FULL = 202700  # manual default; a factory reset can leave it at 0
 FACTORY_HW_ZERO = 0
+# With the factory coefficient (50000) the logger's reading is ADC counts / 100.
+COUNTS_PER_READING = 100.0
+DEFAULT_COUNTS_PER_MVV = 202700 / 1.3
+
+
+def reading_to_mvv(reading, counts_per_mvv: float = DEFAULT_COUNTS_PER_MVV):
+    return reading * COUNTS_PER_READING / counts_per_mvv
 
 # Global parameters, float-mode addresses
 RS232_MODE = 180

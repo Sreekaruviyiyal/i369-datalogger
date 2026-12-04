@@ -53,7 +53,7 @@ class CalibrationWizard(QDialog):
         self.unit = QComboBox(); self.unit.addItems(units.names_for(sensor.sensor_type))
         self.capture_s = QDoubleSpinBox(); self.capture_s.setRange(0.2, 30); self.capture_s.setValue(2.0); self.capture_s.setSuffix(" s")
         self.descending = QCheckBox("Add descending points (hysteresis)")
-        self.live = QLabel("Live raw: —")
+        self.live = QLabel("Live (mV/V): —")
         self.live.setStyleSheet("font-size:16px; font-weight:600")
         sf.addRow("Live channel", self.channel)
         sf.addRow("Method", self.method)
@@ -192,11 +192,11 @@ class CalibrationWizard(QDialog):
     def _update_live(self):
         ch = self.channel.currentData()
         if not ch or self.raw_source is None:
-            self.live.setText("Live raw: —")
+            self.live.setText("Live (mV/V): —")
             return
         r = self.raw_source(ch, 0.5)
         if len(r):
-            self.live.setText(f"Live raw: {r.mean():.6g}   (noise {r.std():.2g})")
+            self.live.setText(f"Live (mV/V): {r.mean():.6g}   (noise {r.std():.2g})")
 
     def start_capture(self, row: int):
         ch = self.channel.currentData()

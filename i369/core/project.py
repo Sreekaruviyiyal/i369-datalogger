@@ -25,6 +25,9 @@ class ConnectionSettings:
     mode: str = "polling"  # "polling" or "stream"
     simulator: bool = False
     timeout_ms: int = 200
+    # Logger counts that equal 1 mV/V. Assumption agreed with SreeKa: the factory
+    # hardware-full span of 202700 counts = 1.3 mV/V. Adjust under Device > mV/V scale.
+    counts_per_mvv: float = 202700 / 1.3
 
 
 @dataclass

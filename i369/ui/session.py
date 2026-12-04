@@ -36,7 +36,7 @@ class ChannelProcessor:
     def unit(self) -> str:
         if self.cal:
             return self.cfg.unit or self.cal.unit
-        return "raw"
+        return "mV/V"
 
     def untared(self, raw):
         v = self.cal.apply(raw) if self.cal else np.asarray(raw, dtype=float)

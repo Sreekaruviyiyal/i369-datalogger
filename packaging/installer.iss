@@ -1,6 +1,6 @@
 ; Inno Setup script for SreeKa i369 Datalogger
 #ifndef AppVersion
-  #define AppVersion "0.1.4"
+  #define AppVersion "0.2.0"
 #endif
 
 [Setup]

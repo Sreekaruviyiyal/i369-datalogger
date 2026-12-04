@@ -163,15 +163,18 @@ class LoggingPanel(QWidget):
         self.by_rate = QRadioButton("Sampling rate"); self.by_interval = QRadioButton("Time interval")
         self.by_rate.setChecked(True)
         rr = QHBoxLayout(); rr.addWidget(self.by_rate); rr.addWidget(self.by_interval)
-        self.rate = QDoubleSpinBox(); self.rate.setRange(rates.MIN_RATE, 320); self.rate.setDecimals(4)
-        self.rate.setSuffix(" samples/s")
-        self.interval = QDoubleSpinBox(); self.interval.setRange(0.001, 1e7); self.interval.setDecimals(3)
+        self.rate = QDoubleSpinBox(); self.rate.setRange(1, 320); self.rate.setDecimals(0)
+        self.rate.setSuffix(" samples/s"); self.rate.setSpecialValueText("below 1 sample/s")
+        self.interval = QDoubleSpinBox(); self.interval.setRange(1, 1e7); self.interval.setDecimals(0)
         self.iunit = QComboBox(); self.iunit.addItems(list(rates.INTERVAL_UNITS))
         ir = QHBoxLayout(); ir.addWidget(self.interval, 1); ir.addWidget(self.iunit)
         self.max_lbl = QLabel()
         self.max_lbl.setWordWrap(True)
         self.max_lbl.setStyleSheet("color:#555")
-        rf.addRow(rr); rf.addRow("Rate", self.rate); rf.addRow("Interval", ir); rf.addRow(self.max_lbl)
+        note = QLabel("Sets how often data is written to the log file and added to the charts. "
+                      "Live readings always update every 100 ms.")
+        note.setWordWrap(True); note.setStyleSheet("color:#555")
+        rf.addRow(rr); rf.addRow("Rate", self.rate); rf.addRow("Interval", ir); rf.addRow(note); rf.addRow(self.max_lbl)
         lay.addWidget(rate_box)
 
         file_box = QGroupBox("Log file (CSV)")
@@ -222,6 +225,7 @@ class LoggingPanel(QWidget):
         lay.addWidget(self.run_btn); lay.addWidget(self.state); lay.addStretch(1)
 
         self._max = 100.0
+        self._rate = 1.0
         self._sync = False
         self.by_rate.toggled.connect(self._mode_ui)
         self.rate.valueChanged.connect(self._rate_edited)
@@ -245,13 +249,24 @@ class LoggingPanel(QWidget):
     def _mode_ui(self):
         r = self.by_rate.isChecked()
         self.rate.setEnabled(r); self.interval.setEnabled(not r); self.iunit.setEnabled(not r)
+        self._sync = True
+        self.rate.setMinimum(1 if r else 0)
+        self._sync = False
+        if r and self._rate < 1:
+            self._apply(1.0)
+        elif not r:
+            self.set_rate(self._rate)
+
+    def rate_value(self) -> float:
+        """The logging rate in samples/s (may be below 1 when set by interval)."""
+        return self._rate
 
     def set_limit(self, max_rate: float, baud: int, mode: str):
         self._max = max_rate
         mode_txt = "high-speed" if mode == rates.MODE_STREAM else "standard"
         self.max_lbl.setText(f"Maximum for {baud} baud, {mode_txt} mode: {max_rate:g} samples/s "
                              f"(interval {1000.0 / max_rate:.2f} ms).")
-        if self.rate.value() > max_rate:
+        if self._rate > max_rate:
             self.set_rate(max_rate, clamped=True)
 
     def _rate_edited(self, v):
@@ -265,25 +280,26 @@ class LoggingPanel(QWidget):
         self._apply(rates.interval_to_rate(v, self.iunit.currentText()))
 
     def _unit_changed(self):
-        self.set_rate(self.rate.value())
+        self.set_rate(self._rate)
 
     def _apply(self, rate_hz):
         clamped = rate_hz > self._max
         self.set_rate(min(rate_hz, self._max), clamped=clamped)
-        self.rateChanged.emit(self.rate.value())
+        self.rateChanged.emit(self._rate)
 
     def set_rate(self, rate_hz: float, clamped: bool = False):
         self._sync = True
-        self.rate.setValue(rate_hz)
-        self.interval.setValue(rates.rate_to_interval(rate_hz, self.iunit.currentText()))
+        self._rate = max(rates.MIN_RATE, float(rate_hz))
+        self.rate.setValue(self._rate if self._rate >= 1 else self.rate.minimum())
+        self.interval.setValue(rates.rate_to_interval(self._rate, self.iunit.currentText()))
         self._sync = False
         if clamped:
             self.max_lbl.setText(self.max_lbl.text().split("  Capped")[0] + "  Capped to the maximum.")
 
     def load(self, s: LoggingSettings):
-        self.by_rate.setChecked(s.entry_mode == "rate"); self.by_interval.setChecked(s.entry_mode != "rate")
         self.iunit.setCurrentText(s.interval_unit)
         self.set_rate(s.rate_hz)
+        self.by_rate.setChecked(s.entry_mode == "rate"); self.by_interval.setChecked(s.entry_mode != "rate")
         self.folder.setText(s.folder); self.prefix.setText(s.file_prefix); self.include_raw.setChecked(s.include_raw)
         self.delim.setCurrentIndex(max(0, self.delim.findData(s.delimiter)))
         self.decimal.setCurrentIndex(max(0, self.decimal.findData(s.decimal)))
@@ -296,7 +312,7 @@ class LoggingPanel(QWidget):
 
     def store(self, s: LoggingSettings):
         s.entry_mode = "rate" if self.by_rate.isChecked() else "interval"
-        s.rate_hz = self.rate.value(); s.interval_unit = self.iunit.currentText()
+        s.rate_hz = self._rate; s.interval_unit = self.iunit.currentText()
         s.folder = self.folder.text(); s.file_prefix = self.prefix.text() or "i369_log"
         s.include_raw = self.include_raw.isChecked(); s.delimiter = self.delim.currentData()
         s.decimal = self.decimal.currentData(); s.date_format = self.datefmt.currentData()
@@ -367,7 +383,7 @@ class ChannelTable(QWidget):
                 unit.addItems(project.units.names_for(s.sensor_type))
                 unit.setCurrentText(c.unit or (s.active.unit if s.active else ""))
             else:
-                unit.addItem("raw"); unit.setEnabled(False)
+                unit.addItem("mV/V"); unit.setEnabled(False)
             unit.currentTextChanged.connect(lambda v, i=r: self._unit(i, v))
             t.setCellWidget(r, 3, unit)
             dec = QSpinBox(); dec.setRange(0, 8); dec.setValue(c.decimals)
@@ -402,7 +418,7 @@ class ChannelTable(QWidget):
         c = self.project.channels[i]
         c.sensor_id = sensor_id
         s = library.get(sensor_id)
-        c.unit = (s.active.unit if s and s.active else (s.capacity_unit if s else "raw")) or "raw"
+        c.unit = (s.active.unit if s and s.active else (s.capacity_unit if s else "mV/V")) or "mV/V"
         c.tare = 0.0
         if s and (not c.name.strip() or c.name.startswith("Channel ")):
             c.name = s.name
@@ -445,7 +461,7 @@ class DeviceParamsDialog(QDialog):
         box = QGroupBox("Channel scaling inside the logger (read only)")
         bl = QVBoxLayout(box)
         self.ch_table = QTableWidget(channels, len(CHANNEL_PARAMS) + 1)
-        self.ch_table.setHorizontalHeaderLabels([n for n, _ in CHANNEL_PARAMS] + ["Live raw"])
+        self.ch_table.setHorizontalHeaderLabels([n for n, _ in CHANNEL_PARAMS] + ["Live (mV/V)"])
         self.ch_table.setVerticalHeaderLabels([f"Ch{i + 1}" for i in range(channels)])
         self.ch_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         bl.addWidget(self.ch_table)

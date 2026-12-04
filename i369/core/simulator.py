@@ -50,8 +50,10 @@ class FakeI369Serial:
         return v + self.rng.gauss(0, self.noise) - self.offsets[ch]
 
     def values(self) -> list[float]:
+        """Logger readings (counts / 100) for an mV/V-like signal."""
         t = time.monotonic() - self.t0
-        return [self.signal(i, t) for i in range(R.MAX_CHANNELS)]
+        k = R.DEFAULT_COUNTS_PER_MVV / R.COUNTS_PER_READING
+        return [self.signal(i, t) * k for i in range(R.MAX_CHANNELS)]
 
     # -- serial API -----------------------------------------------------
     @property
@@ -137,14 +139,14 @@ class FakeI369Serial:
             self.commands.append(code)
             vals = self.values()
             if 1 <= code <= 9:
-                self.offsets[code - 1] += vals[code - 1]
+                self.offsets[code - 1] += vals[code - 1] / (R.DEFAULT_COUNTS_PER_MVV / R.COUNTS_PER_READING)
             elif code == R.CMD_ZERO_ALL:
                 for i in range(self.channels):
-                    self.offsets[i] += vals[i]
+                    self.offsets[i] += vals[i] / (R.DEFAULT_COUNTS_PER_MVV / R.COUNTS_PER_READING)
             elif 51 <= code <= 69 and code % 10:
                 ch = code % 10
                 off = R.CH_HW_ZERO if code < 60 else R.CH_HW_FULL
-                self.long_regs[R.channel_param_long_address(ch, off)] = round(vals[ch - 1] * 101350)
+                self.long_regs[R.channel_param_long_address(ch, off)] = round(vals[ch - 1] * R.COUNTS_PER_READING)
             elif code == R.CMD_FACTORY_RESET:
                 self.offsets = [0.0] * R.MAX_CHANNELS
             return

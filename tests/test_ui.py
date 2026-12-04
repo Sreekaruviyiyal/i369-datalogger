@@ -238,3 +238,35 @@ def test_device_params_shows_channel_scaling(app, win):
     win.fake.signal_override = [0.64] + [0.0] * 8
     win.acq.device_call(lambda d: d.command(R.CMD_HW_FULL_SAVE_BASE + 1)).result(timeout=5)
     assert win.fake.long_regs[R.channel_param_long_address(1, R.CH_HW_FULL)] > 0
+
+
+def test_live_readings_independent_of_logging_interval(app, win):
+    from i369.core import registers as R
+    win.conn.sim.setChecked(True)
+    win.conn.variant.setCurrentIndex(win.conn.variant.findData(3))
+    win.logp.by_interval.setChecked(True)
+    win.logp.iunit.setCurrentText("s")
+    win.logp.interval.setValue(2)
+    assert win.logp.rate_value() == pytest.approx(0.5)
+    assert win.logp.rate.specialValueText() == win.logp.rate.text()  # shows "below 1 sample/s"
+    win.connect_device()
+    win.fake.signal_override = [1.3] + [0.0] * 8
+    pump(app, 1.5)
+    t_live, *_ = win.live.window(None)
+    t_rec, *_ = win.store.window(None)
+    assert len(t_live) >= 8  # read at ~10 samples/s for live readings
+    assert 1 <= len(t_rec) <= 2  # charts and file get one sample per 2 s
+    assert win.last_raw[1] == pytest.approx(1.3, rel=1e-3)  # shown in mV/V
+    assert win.processors[1].unit == "mV/V"
+    win.disconnect_device()
+
+
+def test_rate_and_interval_have_no_decimals(app, win):
+    assert win.logp.rate.decimals() == 0 and win.logp.interval.decimals() == 0
+
+
+def test_indicator_decimals_from_style_dialog(app, win, monkeypatch):
+    from i369.ui import indicators
+    monkeypatch.setattr(indicators.StyleDialog, "exec", lambda self: (self.decimals.setValue(1), True)[1])
+    win.edit_style(1)
+    assert win.project.channels[0].decimals == 1

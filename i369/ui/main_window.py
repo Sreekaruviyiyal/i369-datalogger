@@ -33,7 +33,9 @@ from .panels import ChannelTable, ConnectionPanel, DeviceParamsDialog, LoggingPa
 from .sensor_library import SensorLibraryDialog
 from .session import ChannelProcessor, DataStore
 
-UI_MS = 33
+UI_MS = 25
+READOUT_TICKS = 4  # live readings every 100 ms
+LIVE_RATE = 10.0  # samples/s read for live readings
 
 
 def data_dir() -> str:
@@ -74,7 +76,9 @@ class MainWindow(QMainWindow):
         self.project = Project()
         self.project_path: str | None = None
         self._saved_json = ""
-        self.store = DataStore()
+        self.store = DataStore()  # samples at the logging interval: charts and review
+        self.live = DataStore(capacity=50_000)  # every sample read: live readings and calibration capture
+        self._next_rec = None
         self.acq: Acquisition | None = None
         self.fake: FakeI369Serial | None = None
         self.processors: dict[int, ChannelProcessor] = {}
@@ -196,6 +200,7 @@ class MainWindow(QMainWindow):
         self._act(d, "&Connect / disconnect", lambda: self.conn.connect_btn.click(), "F5")
         self._act(d, "Zero &all channels in logger", lambda: self.device_zero(None))
         self._act(d, "Logger &parameters…", self.device_params)
+        self._act(d, "mV/V &scale…", self.edit_mvv_scale)
         self._act(d, "Restore logger &factory settings…", self.factory_reset)
         s = m.addMenu("&Sensors")
         self._act(s, "Sensor &library…", self.open_library, "Ctrl+L")
@@ -357,7 +362,8 @@ class MainWindow(QMainWindow):
     def edit_style(self, ch: int | None):
         p = self.project
         base = p.channels[(ch or 1) - 1].style
-        dlg = StyleDialog(base, self.channel_names()[ch] if ch else "all channels", self)
+        dlg = StyleDialog(base, self.channel_names()[ch] if ch else "all channels", self,
+                          decimals=p.channels[(ch or 1) - 1].decimals)
         if ch is None:
             dlg.apply_all.setChecked(True)
         if dlg.exec():
@@ -365,7 +371,8 @@ class MainWindow(QMainWindow):
             targets = range(1, MAX_CHANNELS + 1) if dlg.apply_all.isChecked() else [ch]
             for t in targets:
                 p.channels[t - 1].style = copy_style(st)
-            self.channels_changed()
+                p.channels[t - 1].decimals = dlg.decimals.value()
+            self.channels_changed(rebuild_table=True)
 
     def show_fullscreen(self):
         if self.fullscreen is None:
@@ -405,7 +412,7 @@ class MainWindow(QMainWindow):
 
     def _wizard_args(self) -> dict:
         return {"channels": list(range(1, self.project.variant + 1)), "channel_names": self.channel_names(),
-                "raw_source": self.store.recent_raw}
+                "raw_source": self.live.recent_raw}
 
     def open_library(self):
         dlg = SensorLibraryDialog(self.library, self.project.units, self._wizard_args(), self)
@@ -511,7 +518,7 @@ class MainWindow(QMainWindow):
             ser = self.fake
         else:
             ser = open_serial(c.port, c.baud, c.stop_bits, timeout=c.timeout_ms / 1000.0)
-        dev = cls(ser, c.address, n) if cls is ModbusDevice else cls(ser, c.address, n, 1.0 / self.logp.rate.value())
+        dev = cls(ser, c.address, n) if cls is ModbusDevice else cls(ser, c.address, n, 1.0 / self._acq_rate())
         if not dev.ping() and not c.simulator and not dev.port_failed:
             # FR-02: the logger may be set to another baud rate; try the others before giving up
             for baud in (19200, 115200, 9600, 57600, 38400, 4800, 2400):
@@ -576,8 +583,7 @@ class MainWindow(QMainWindow):
                     != QMessageBox.Yes:
                 self.conn.set_connected(False)
                 return
-        rate, _ = rates.clamp_rate(self.logp.rate.value(), c.baud, c.mode, self.project.variant)
-        self.acq = Acquisition(self._device_factory, rate, stream=c.mode == rates.MODE_STREAM)
+        self.acq = Acquisition(self._device_factory, self._acq_rate(), stream=c.mode == rates.MODE_STREAM)
         try:
             self.acq.start()
         except Exception as e:
@@ -585,13 +591,13 @@ class MainWindow(QMainWindow):
             self.conn.set_connected(False)
             QMessageBox.warning(self, "Connect", str(e) or f"Could not connect: {e!r}")
             return
-        self.store.clear()
+        self.store.clear(); self.live.clear(); self._next_rec = None
         self.channels_changed(rebuild_table=True)
         if getattr(self, "_found_baud", None):
             self.conn.baud.setCurrentIndex(self.conn.baud.findData(self._found_baud))
             self.statusBar().showMessage(f"Logger found at {self._found_baud} baud", 8000)
             self._found_baud = None
-            self._rate_changed(self.logp.rate.value())
+            self._rate_changed(self.logp.rate_value())
         self.conn.set_connected(True)
         self.conn.status.setText("Connected" + (" to simulator" if c.simulator else f" on {c.port}"))
 
@@ -604,9 +610,28 @@ class MainWindow(QMainWindow):
         self.conn.set_connected(False)
         self.conn.status.setText("Disconnected")
 
+    def _acq_rate(self) -> float:
+        """Read the logger at least LIVE_RATE times a second, whatever the logging interval."""
+        c = self.project.connection
+        rate, _ = rates.clamp_rate(max(self.logp.rate_value(), LIVE_RATE), c.baud, c.mode, self.project.variant)
+        return rate
+
     def _rate_changed(self, rate):
+        self._next_rec = None
         if self.acq:
-            self.acq.set_rate(rate)
+            self.acq.set_rate(self._acq_rate())
+
+    def _decimate(self, t):
+        """Indices of samples to keep at the logging interval."""
+        interval = 1.0 / max(self.logp.rate_value(), 1e-9)
+        tol = 0.25 / max(self._acq_rate(), 1e-9)
+        keep = []
+        for i, ti in enumerate(t):
+            if self._next_rec is None or ti + tol >= self._next_rec:
+                keep.append(i)
+                nxt = (ti if self._next_rec is None else self._next_rec) + interval
+                self._next_rec = nxt if nxt > ti else ti + interval
+        return keep
 
     def detect_variant(self):
         self.project.variant = self.conn.store(self.project.connection)
@@ -647,6 +672,19 @@ class MainWindow(QMainWindow):
                            digital_cal_fn=lambda ch, s, r, **hw: call(lambda d: d.digital_calibrate(ch, s, r, **hw)),
                            command_fn=lambda code: call(lambda d: d.command(code))).exec()
 
+    def edit_mvv_scale(self):
+        from PySide6.QtWidgets import QInputDialog
+        c = self.project.connection
+        v, ok = QInputDialog.getDouble(
+            self, "mV/V scale",
+            "Logger ADC counts equal to 1 mV/V.\n"
+            f"Default {R.DEFAULT_COUNTS_PER_MVV:.1f} assumes 202700 counts = 1.3 mV/V.\n"
+            "Change it only after checking with a known mV/V source.",
+            c.counts_per_mvv, 1000, 1e8, 1)
+        if ok:
+            c.counts_per_mvv = v
+            self.statusBar().showMessage(f"mV/V scale set to {v:.1f} counts per mV/V", 6000)
+
     def factory_reset(self):
         if QMessageBox.warning(self, "Factory settings",
                                "Restore the logger's factory settings? The logger's own calibration will be lost.",
@@ -673,7 +711,7 @@ class MainWindow(QMainWindow):
         c = self.project.connection
         meta = {"Project": self.project.name, "Logger": f"i369, {self.project.variant} channels",
                 "Connection": "simulator" if c.simulator else f"{c.port} {c.baud} baud, address {c.address}",
-                "Sampling rate (samples/s)": f"{self.logp.rate.value():g}"}
+                "Sampling rate (samples/s)": f"{self.logp.rate_value():g}"}
         try:
             self.logger = CsvLogger(path, cols, include_raw=s.include_raw, delimiter=s.delimiter, decimal=s.decimal,
                                     date_format=s.date_format,
@@ -771,16 +809,21 @@ class MainWindow(QMainWindow):
                 raws = np.zeros((k, MAX_CHANNELS))
                 for i, s in enumerate(samples):
                     raws[i, : len(s[2])] = s[2]
+                raws = R.reading_to_mvv(raws, self.project.connection.counts_per_mvv)
                 vals = np.zeros_like(raws)
                 for ch in self.project.active_channels:
                     vals[:, ch - 1] = self.processors[ch].value(raws[:, ch - 1])
-                self.store.append(t, wall, vals, raws)
+                self.live.append(t, wall, vals, raws)
                 for ch in self.project.active_channels:
                     self.last_raw[ch] = float(raws[-1, ch - 1])
                     self.last_val[ch] = float(vals[-1, ch - 1])
-                if self.logger:
-                    self._log_samples(t, wall, vals, raws)
-        if self._tick_n % 3 == 0:
+                keep = self._decimate(t)
+                if keep:
+                    t, wall, vals, raws = t[keep], wall[keep], vals[keep], raws[keep]
+                    self.store.append(t, wall, vals, raws)
+                    if self.logger:
+                        self._log_samples(t, wall, vals, raws)
+        if self._tick_n % READOUT_TICKS == 0:
             self._update_readouts()
         if self._tick_n % 2 == 0 and not self.paused and not self.review and self.tabs.currentIndex() == 1:
             self._draw_charts()
@@ -806,7 +849,7 @@ class MainWindow(QMainWindow):
                                            {i + 1: c.decimals for i, c in enumerate(self.project.channels)})
         acq = self.acq
         if acq:
-            t, *_ = self.store.window(1.0)
+            t, *_ = self.live.window(1.0)
             actual = max(0, len(t) - 1) / (t[-1] - t[0]) if len(t) > 1 else 0.0
             state = "Connected" if acq.connected else "Reconnecting…"
             self.st_conn.setText(f"{state}  |  errors {acq.errors}")

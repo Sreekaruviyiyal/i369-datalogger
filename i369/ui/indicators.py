@@ -146,11 +146,13 @@ class IndicatorBoard(QWidget):
 
 
 class StyleDialog(QDialog):
-    def __init__(self, style: IndicatorStyle, title: str, parent=None):
+    def __init__(self, style: IndicatorStyle, title: str, parent=None, decimals: int = 3):
         super().__init__(parent)
         self.setWindowTitle(f"Indicator style: {title}")
         s = style
         f = QFormLayout(self)
+        self.decimals = self._spin(decimals, 0, 8)
+        f.addRow("Decimal places", self.decimals)
         self.font = QFontComboBox()
         self.font.setCurrentFont(QFont(s.font_family))
         self.value_size = self._spin(s.value_size, 6, 200)
