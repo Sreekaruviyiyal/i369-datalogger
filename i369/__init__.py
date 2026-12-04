@@ -1,6 +1,6 @@
 """SreeKa i369 Datalogger software."""
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 APP_NAME = "SreeKa i369 Datalogger"
 APP_SHORT = "i369 Datalogger"
 COMPANY = "SreeKa"

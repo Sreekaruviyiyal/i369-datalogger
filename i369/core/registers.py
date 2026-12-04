@@ -18,6 +18,12 @@ CH_SENSITIVITY = 4
 CH_HW_FULL = 6
 CH_HW_ZERO = 8
 CH_SENSOR_RANGE = 10
+CH_BLOCK_LEN = 12  # registers covering zero point .. sensor range
+# The same blocks in long mode start at 512. Firmware note: float address 0
+# (channel 1's float block) returns live measurements on real loggers, so the
+# channel blocks are always read in long mode.
+CH_LONG_BASE = 512
+SENSITIVITY_LONG_SCALE = 10000  # long 20000 = 2.0000 mV/V
 
 # Global parameters, float-mode addresses
 RS232_MODE = 180
@@ -72,3 +78,11 @@ def measure_float_address(channel: int) -> int:
 
 def channel_param_address(channel: int, offset: int) -> int:
     return CH_BLOCK_STRIDE * (channel - 1) + offset
+
+
+def channel_param_long_address(channel: int, offset: int) -> int:
+    return CH_LONG_BASE + CH_BLOCK_STRIDE * (channel - 1) + offset
+
+
+CMD_HW_ZERO_SAVE_BASE = 50  # -> 50 + n
+CMD_HW_FULL_SAVE_BASE = 60  # -> 60 + n

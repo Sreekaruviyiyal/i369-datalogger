@@ -191,6 +191,24 @@ class ModbusDevice:
     def write_param(self, float_address: int, value: float) -> None:
         self._retry(lambda: self.write_registers(float_address, mb.encode_float(value)))
 
+    def read_channel_params(self, channel: int) -> dict[int, float]:
+        """Channel scaling block (zero point .. sensor range), read in long mode."""
+        start = R.channel_param_long_address(channel, 0)
+        longs = self._retry(lambda: mb.decode_longs(self.read_registers(start, R.CH_BLOCK_LEN)))
+        out = {2 * i: float(v) for i, v in enumerate(longs)}
+        out[R.CH_SENSITIVITY] /= R.SENSITIVITY_LONG_SCALE
+        return out
+
+    def write_long_param(self, long_address: int, value: int) -> None:
+        self._retry(lambda: self.write_registers(long_address, mb.encode_long(int(value))))
+
+    def digital_calibrate(self, channel: int, sensitivity_mvv: float, sensor_range: int) -> None:
+        """Manual section 6.5: write sensitivity, then sensor range, then command 20+n."""
+        self.write_long_param(R.channel_param_long_address(channel, R.CH_SENSITIVITY),
+                              round(sensitivity_mvv * R.SENSITIVITY_LONG_SCALE))
+        self.write_long_param(R.channel_param_long_address(channel, R.CH_SENSOR_RANGE), int(sensor_range))
+        self.command(R.CMD_DIGITAL_CAL_BASE + channel)
+
     def command(self, code: int) -> None:
         self._retry(lambda: self.write_registers(R.COMMAND, mb.encode_long(code)))
 

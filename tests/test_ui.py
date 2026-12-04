@@ -216,8 +216,18 @@ def test_device_params_shows_channel_scaling(app, win):
     win.conn.sim.setChecked(True)
     win.conn.variant.setCurrentIndex(win.conn.variant.findData(3))
     win.connect_device()
-    win.fake.regs[R.channel_param_address(2, R.CH_SENSITIVITY)] = 2.0
+    win.fake.long_regs[R.channel_param_long_address(2, R.CH_SENSITIVITY)] = 13000
+    # real loggers return live readings at float address 0, so channel 1 must not use it
+    win.fake.regs[0] = 8.2
     rd = lambda a: win.acq.device_call(lambda d: d.read_param(a)).result(timeout=5)
-    dlg = DeviceParamsDialog(rd, lambda a, v: None, win, channels=3, raw_fn=lambda: {1: 1.5})
-    assert dlg.ch_table.item(1, 2).text() == "2"
+    ch = lambda c: win.acq.device_call(lambda d: d.read_channel_params(c)).result(timeout=5)
+    dc = lambda c, s, r: win.acq.device_call(lambda d: d.digital_calibrate(c, s, r)).result(timeout=5)
+    dlg = DeviceParamsDialog(rd, lambda a, v: None, win, channels=3, raw_fn=lambda: {1: 1.5},
+                             chan_fn=ch, digital_cal_fn=dc)
+    assert dlg.ch_table.item(1, 2).text() == "1.3"
+    assert [dlg.ch_table.item(0, j).text() for j in range(6)] == ["1000", "50000", "2", "0", "0", "10000"]
     assert dlg.ch_table.item(0, 6).text() == "1.5"
+    dc(1, 2.0, 20000)
+    assert win.fake.long_regs[R.channel_param_long_address(1, R.CH_SENSITIVITY)] == 20000
+    assert win.fake.long_regs[R.channel_param_long_address(1, R.CH_SENSOR_RANGE)] == 20000
+    assert win.fake.commands[-1] == 21

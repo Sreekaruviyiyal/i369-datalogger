@@ -433,12 +433,14 @@ CHANNEL_PARAMS = [
 class DeviceParamsDialog(QDialog):
     """Read and write the logger's filter and zero settings, and show each channel's internal scaling."""
 
-    def __init__(self, read_fn, write_fn, parent=None, channels: int = 9, raw_fn=None):
+    def __init__(self, read_fn, write_fn, parent=None, channels: int = 9, raw_fn=None,
+                 chan_fn=None, digital_cal_fn=None):
         super().__init__(parent)
         self.setWindowTitle("Logger parameters")
-        self.resize(820, 560)
+        self.resize(820, 640)
         self.read_fn, self.write_fn = read_fn, write_fn
         self.channels, self.raw_fn = channels, raw_fn
+        self.chan_fn, self.digital_cal_fn = chan_fn, digital_cal_fn
         outer = QVBoxLayout(self)
         box = QGroupBox("Channel scaling inside the logger (read only)")
         bl = QVBoxLayout(box)
@@ -450,6 +452,21 @@ class DeviceParamsDialog(QDialog):
         copy = QPushButton("Copy table"); copy.clicked.connect(self._copy)
         bl.addWidget(copy, 0, Qt.AlignRight)
         outer.addWidget(box, 1)
+        if digital_cal_fn is not None:
+            dbox = QGroupBox("Digital calibration inside the logger (manual section 6.5)")
+            dl = QHBoxLayout(dbox)
+            self.dc_channel = QComboBox()
+            for i in range(channels):
+                self.dc_channel.addItem(f"Ch{i + 1}", i + 1)
+            self.dc_sens = QDoubleSpinBox(); self.dc_sens.setRange(0.5, 10.0); self.dc_sens.setDecimals(4)
+            self.dc_sens.setValue(2.0); self.dc_sens.setSuffix(" mV/V")
+            self.dc_range = QSpinBox(); self.dc_range.setRange(100, 999999); self.dc_range.setValue(10000)
+            self.dc_range.setToolTip("The reading the logger shows when the sensor gives its full rated output.")
+            dc = QPushButton("Apply digital calibration"); dc.clicked.connect(self._digital_cal)
+            for w in (QLabel("Channel"), self.dc_channel, QLabel("Sensitivity"), self.dc_sens,
+                      QLabel("Full-scale reading"), self.dc_range, dc):
+                dl.addWidget(w)
+            outer.addWidget(dbox)
         gbox = QGroupBox("Filter and zero settings")
         outer.addWidget(gbox)
         f = QFormLayout(gbox)
@@ -473,13 +490,33 @@ class DeviceParamsDialog(QDialog):
                 s.setValue(self.read_fn(addr))
             raws = self.raw_fn() if self.raw_fn else {}
             for i in range(self.channels):
+                vals = self.chan_fn(i + 1) if self.chan_fn else \
+                    {off: self.read_fn(R.channel_param_address(i + 1, off)) for _n, off in CHANNEL_PARAMS}
                 for j, (_n, off) in enumerate(CHANNEL_PARAMS):
-                    v = self.read_fn(R.channel_param_address(i + 1, off))
-                    self.ch_table.setItem(i, j, QTableWidgetItem(f"{v:.6g}"))
+                    self.ch_table.setItem(i, j, QTableWidgetItem(f"{vals[off]:.6g}"))
                 r = raws.get(i + 1)
                 self.ch_table.setItem(i, len(CHANNEL_PARAMS), QTableWidgetItem("" if r is None else f"{r:.6g}"))
         except Exception as e:
             QMessageBox.warning(self, "Logger parameters", f"Could not read parameters: {e}")
+
+    def _digital_cal(self):
+        ch = self.dc_channel.currentData()
+        sens, rng = self.dc_sens.value(), self.dc_range.value()
+        if QMessageBox.question(
+                self, "Digital calibration",
+                f"Set Ch{ch} to {sens:.4f} mV/V and full-scale reading {rng}, then run the logger's digital "
+                f"calibration? The channel's previous calibration inside the logger is replaced.",
+                QMessageBox.Yes | QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            self.digital_cal_fn(ch, sens, rng)
+        except Exception as e:
+            QMessageBox.warning(self, "Digital calibration", f"Digital calibration failed: {e}")
+            return
+        self.read_all()
+        QMessageBox.information(self, "Digital calibration",
+                                f"Done. At full rated output Ch{ch} should now read about {rng} "
+                                f"(the logger's display decimals still apply). Zero the channel with no load.")
 
     def _copy(self):
         from PySide6.QtWidgets import QApplication

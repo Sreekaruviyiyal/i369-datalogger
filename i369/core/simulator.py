@@ -26,6 +26,10 @@ class FakeI369Serial:
             R.FILTER_MODE: 1, R.FILTER_COEFF: 8, R.RS485_BAUD: 6,
         }
         self.long_regs: dict[int, int] = {R.CAL_WEIGHT: 0}
+        for ch in range(1, R.MAX_CHANNELS + 1):
+            for off, v in ((R.CH_ZERO_POINT, 1000), (R.CH_COEFFICIENT, 50000), (R.CH_SENSITIVITY, 20000),
+                           (R.CH_HW_FULL, 0), (R.CH_HW_ZERO, 0), (R.CH_SENSOR_RANGE, 10000)):
+                self.long_regs[R.channel_param_long_address(ch, off)] = v
         self.offsets = [0.0] * R.MAX_CHANNELS
         self.signal_override: list[float] | None = None
         self.commands: list[int] = []
