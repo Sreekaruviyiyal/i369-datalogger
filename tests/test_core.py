@@ -242,3 +242,19 @@ def test_max_ten_points_per_direction():
         Calibration(points=pts).fit()
     pts = [CalPoint(i, i * 0.1) for i in range(10)] + [CalPoint(i, i * 0.1 + 0.001, "down") for i in range(10)]
     Calibration(method="poly", order=2, points=pts).fit()
+
+
+def test_port_error_messages():
+    from i369.core.device import port_error_message
+    m = port_error_message("COM13", FileNotFoundError(2, "The system cannot find the file specified."),
+                           [("COM5", "USB-SERIAL CH340")])
+    assert "COM13 is not on this computer" in m and "COM5 (USB-SERIAL CH340)" in m and "Device Manager" in m
+    m = port_error_message("COM5", PermissionError(13, "Access is denied."), [])
+    assert "in use by another program" in m
+
+
+def test_open_missing_port_raises_port_error():
+    from i369.core.device import PortError, open_serial
+    with pytest.raises(PortError) as e:
+        open_serial("/dev/does-not-exist-i369", 19200)
+    assert "not on this computer" in str(e.value)

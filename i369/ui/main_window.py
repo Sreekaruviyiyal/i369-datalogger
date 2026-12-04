@@ -508,13 +508,41 @@ class MainWindow(QMainWindow):
         else:
             ser = open_serial(c.port, c.baud, c.stop_bits, timeout=c.timeout_ms / 1000.0)
         dev = cls(ser, c.address, n) if cls is ModbusDevice else cls(ser, c.address, n, 1.0 / self.logp.rate.value())
+        if not dev.ping() and not c.simulator:
+            # FR-02: the logger may be set to another baud rate; try the others before giving up
+            for baud in (19200, 115200, 9600, 57600, 38400, 4800, 2400):
+                if baud == c.baud:
+                    continue
+                try:
+                    ser.baudrate = baud
+                except Exception:
+                    break
+                if dev.ping():
+                    self._found_baud = baud
+                    c.baud = baud
+                    return dev
         if not dev.ping():
             dev.close()
-            raise ConnectionError("The logger did not answer. Check the port, baud rate, format and address.")
+            raise ConnectionError(
+                f"The port {'(simulator)' if c.simulator else c.port} opened, but the logger did not answer.\n\n"
+                f"Check: the logger is powered; A/B (D+/D-) wires are not swapped; baud rate ({c.baud}), "
+                f"format and address ({c.address}) match the logger (factory setting 19200, 8N1, address 1).")
         return dev
 
     def connect_device(self):
         self.close_review()
+        if not self.conn.sim.isChecked():
+            wanted = self.conn.port_name()
+            ports = self.conn.refresh_ports()  # always rescan: Windows may have renumbered the adapter
+            if not ports:
+                QMessageBox.warning(self, "Connect", "No COM ports were found.\n\nPlug in the USB-RS485 adapter. "
+                                    "If it still does not appear, open Device Manager › Ports (COM & LPT); "
+                                    "a yellow warning there means its driver (CH340, CP210x, FTDI or PL2303) "
+                                    "needs installing.")
+                self.conn.set_connected(False)
+                return
+            if wanted and wanted not in self.conn.available_ports():
+                self.statusBar().showMessage(f"{wanted} is not present; trying {self.conn.port_name()}", 8000)
         self.project.variant = self.conn.store(self.project.connection)
         c = self.project.connection
         if not c.simulator and not c.port:
@@ -535,10 +563,15 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.acq = None
             self.conn.set_connected(False)
-            QMessageBox.warning(self, "Connect", f"Could not connect:\n{e}")
+            QMessageBox.warning(self, "Connect", str(e) or f"Could not connect: {e!r}")
             return
         self.store.clear()
         self.channels_changed(rebuild_table=True)
+        if getattr(self, "_found_baud", None):
+            self.conn.baud.setCurrentIndex(self.conn.baud.findData(self._found_baud))
+            self.statusBar().showMessage(f"Logger found at {self._found_baud} baud", 8000)
+            self._found_baud = None
+            self._rate_changed(self.logp.rate.value())
         self.conn.set_connected(True)
         self.conn.status.setText("Connected" + (" to simulator" if c.simulator else f" on {c.port}"))
 

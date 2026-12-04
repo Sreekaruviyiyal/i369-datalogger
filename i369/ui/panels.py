@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
 
 from ..core import rates
 from ..core import registers as R
-from ..core.device import list_ports
+from ..core.device import is_usb_port, list_ports
 from ..core.project import ConnectionSettings, LoggingSettings, Project
 from ..core.sensors import SensorLibrary
 from .common import ColorButton
@@ -55,7 +55,18 @@ class ConnectionPanel(QWidget):
         for w in (self.baud, self.fmt, self.mode, self.variant):
             w.currentIndexChanged.connect(self.changed)
         self.sim.toggled.connect(self._sim_toggled)
+        self._known: list[tuple[str, str]] = []
         self.refresh_ports()
+        # rescan while disconnected so plugging or replugging the adapter shows up by itself
+        self._scan = QTimer(self)
+        self._scan.timeout.connect(self._auto_refresh)
+        self._scan.start(2000)
+
+    def _auto_refresh(self):
+        if self.connect_btn.isChecked() or self.port.view().isVisible():
+            return
+        if list_ports() != self._known:
+            self.refresh_ports()
 
     def _sim_toggled(self, on):
         self.port.setEnabled(not on)
@@ -72,27 +83,54 @@ class ConnectionPanel(QWidget):
         if not on:
             self.port.setEnabled(not self.sim.isChecked())
 
-    def refresh_ports(self):
-        cur = self.port.currentData() or self.port.currentText()
+    def refresh_ports(self) -> list[tuple[str, str]]:
+        """Rescan; keep the chosen port if it is still there, else pick the USB adapter."""
+        cur = self.port_name()
+        ports = list_ports()
+        self._known = ports
+        self.port.blockSignals(True)
         self.port.clear()
-        for dev, desc in list_ports():
+        for dev, desc in ports:
             self.port.addItem(f"{dev}  ({desc})", dev)
-        if cur:
-            i = self.port.findData(cur)
-            if i >= 0:
-                self.port.setCurrentIndex(i)
-            else:
-                self.port.setEditText(cur)
+        i = self.port.findData(cur) if cur else -1
+        if i >= 0:
+            self.port.setCurrentIndex(i)
+        elif ports:
+            usb = [k for k, (_d, desc) in enumerate(ports) if is_usb_port(desc)]
+            self.port.setCurrentIndex(usb[0] if usb else 0)
+        else:
+            self.port.setEditText("")
+        self.port.blockSignals(False)
+        self._show_port_hint(cur, ports)
+        return ports
+
+    def _show_port_hint(self, wanted: str, ports):
+        if self.connect_btn.isChecked() or self.sim.isChecked():
+            return
+        if not ports:
+            self.status.setText("No COM ports found. Plug in the USB-RS485 adapter; if it still does not "
+                                "appear, check its driver in Device Manager › Ports (COM & LPT).")
+        elif wanted and wanted != self.port_name():
+            self.status.setText(f"{wanted} is no longer present; selected {self.port_name()} instead.")
+        elif self.status.text().startswith(("No COM ports", "COM", "/dev")) or "no longer present" in self.status.text():
+            self.status.setText("Disconnected")
 
     def port_name(self) -> str:
         data = self.port.currentData()
         text = self.port.currentText().split("  (")[0].strip()
         return data if data and self.port.currentText().startswith(str(data)) else text
 
+    def available_ports(self) -> list[str]:
+        return [d for d, _ in self._known]
+
     def load(self, c: ConnectionSettings, variant: int):
         if c.port:
             i = self.port.findData(c.port)
-            (self.port.setCurrentIndex(i) if i >= 0 else self.port.setEditText(c.port))
+            if i >= 0:
+                self.port.setCurrentIndex(i)
+            else:  # saved port missing: fall back to what is plugged in now
+                self.port.setEditText(c.port)
+                self.refresh_ports()
         self.baud.setCurrentIndex(max(0, self.baud.findData(c.baud)))
         self.fmt.setCurrentIndex(max(0, self.fmt.findData(c.stop_bits)))
         self.address.setValue(c.address)

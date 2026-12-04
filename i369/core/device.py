@@ -28,6 +28,13 @@ class DeviceError(Exception):
     pass
 
 
+USB_HINTS = ("485", "FTDI", "CH340", "CH341", "CP210", "PL2303", "USB")
+
+
+def is_usb_port(description: str) -> bool:
+    return any(k in description.upper() for k in USB_HINTS)
+
+
 def list_ports() -> list[tuple[str, str]]:
     """(device, description) for each serial port, USB-RS485 adapters first."""
     try:
@@ -35,16 +42,45 @@ def list_ports() -> list[tuple[str, str]]:
     except ImportError:  # pragma: no cover
         return []
     ports = [(p.device, p.description or p.device) for p in lp.comports()]
-    ports.sort(key=lambda p: (0 if any(k in p[1].upper() for k in ("485", "FTDI", "CH340", "CP210", "USB")) else 1, p[0]))
+
+    def key(p):
+        num = "".join(ch for ch in p[0] if ch.isdigit())
+        return (0 if is_usb_port(p[1]) else 1, int(num) if num else 0, p[0])
+    ports.sort(key=key)
     return ports
+
+
+class PortError(ConnectionError):
+    """A serial port problem, with a message that tells the user what to do."""
+
+
+def port_error_message(port: str, exc: BaseException, available: list[tuple[str, str]] | None = None) -> str:
+    text = str(exc)
+    avail = available if available is not None else list_ports()
+    names = ", ".join(f"{d} ({desc})" for d, desc in avail) or "none"
+    if isinstance(exc, FileNotFoundError) or "FileNotFoundError" in text or "could not find" in text.lower() \
+            or "No such file" in text:
+        return (f"{port} is not on this computer right now.\n\n"
+                f"Ports found: {names}.\n\n"
+                "Choose the USB-RS485 adapter's port from the list (press ↻ to rescan). If it is not listed, "
+                "unplug and replug the adapter, then check Device Manager › Ports (COM & LPT). "
+                "If the adapter shows a yellow warning there, install its driver (CH340, CP210x, FTDI or PL2303).")
+    if isinstance(exc, PermissionError) or "PermissionError" in text or "Access is denied" in text:
+        return (f"{port} is in use by another program.\n\n"
+                "Close other software that uses the logger or the port (another copy of this app, a terminal "
+                "or Modbus tool), then press Connect again.")
+    return f"Could not open {port}: {text}"
 
 
 def open_serial(port: str, baud: int, stop_bits: int = 1, timeout: float = 0.2):
     import serial
 
-    ser = serial.Serial(port=port, baudrate=baud, bytesize=8, parity="N",
-                        stopbits=serial.STOPBITS_TWO if stop_bits == 2 else serial.STOPBITS_ONE,
-                        timeout=timeout, write_timeout=1.0)
+    try:
+        ser = serial.Serial(port=port, baudrate=baud, bytesize=8, parity="N",
+                            stopbits=serial.STOPBITS_TWO if stop_bits == 2 else serial.STOPBITS_ONE,
+                            timeout=timeout, write_timeout=1.0)
+    except (serial.SerialException, OSError) as e:
+        raise PortError(port_error_message(port, e)) from e
     try:  # Linux only; Windows latency is set in the adapter driver
         ser.set_low_latency_mode(True)
     except Exception:

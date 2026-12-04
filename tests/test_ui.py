@@ -146,3 +146,46 @@ def test_wizard_and_report(app, win, tmp_path):
     out = str(tmp_path / "r.pdf")
     save_report_pdf(s, cal, out)
     assert os.path.getsize(out) > 1000
+
+
+def test_missing_saved_port_falls_back(app, win, monkeypatch):
+    import i369.ui.panels as panels
+    monkeypatch.setattr(panels, "list_ports", lambda: [("COM3", "Communications Port"), ("COM7", "USB-SERIAL CH340")])
+    win.conn.sim.setChecked(False)
+    win.project.connection.port = "COM13"
+    win.conn.load(win.project.connection, 9)
+    assert win.conn.port_name() == "COM7"  # the USB adapter, not the stale COM13
+    assert "COM13 is no longer present" in win.conn.status.text()
+
+
+def test_no_ports_message(app, win, monkeypatch):
+    import i369.ui.panels as panels
+    monkeypatch.setattr(panels, "list_ports", lambda: [])
+    shown = {}
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: shown.setdefault("msg", a[2]))
+    win.conn.sim.setChecked(False)
+    win.connect_device()
+    assert win.acq is None and "No COM ports were found" in shown["msg"]
+
+
+def test_baud_autodetect(app, win, monkeypatch):
+    from i369.core.simulator import FakeI369Serial
+    import i369.ui.main_window as mw
+
+    class BaudFake(FakeI369Serial):
+        baudrate = 115200
+
+        def write(self, data):
+            return super().write(data) if self.baudrate == 19200 else len(data)
+
+    fake = BaudFake(seed=4)
+    monkeypatch.setattr(mw, "open_serial", lambda *a, **k: fake)
+    import i369.ui.panels as panels
+    monkeypatch.setattr(panels, "list_ports", lambda: [("COM7", "USB-SERIAL CH340")])
+    win.conn.sim.setChecked(False)
+    win.conn.refresh_ports()
+    win.conn.baud.setCurrentIndex(win.conn.baud.findData(115200))
+    win.connect_device()
+    assert win.acq is not None
+    assert win.conn.baud.currentData() == 19200

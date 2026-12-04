@@ -19,7 +19,7 @@ DEFAULT_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#ff7f0e", "#9467bd",
 @dataclass
 class ConnectionSettings:
     port: str = ""
-    baud: int = 115200
+    baud: int = 19200  # logger factory setting
     stop_bits: int = 1  # N81 or N82
     address: int = 1
     mode: str = "polling"  # "polling" or "stream"
